@@ -147,6 +147,45 @@ Existing files are never overwritten.
 python Astro_Print.py examples/milky_way_sky.png
 ```
 
+## How it was built, and where it can be biased
+
+Astro Print does not use star catalogues or sky maps, and does not judge the colours of the photo: **a wrong colour in the picture is printed faithfully**. For the colours of the sky see the same section of [Auto Stretch](../auto-stretch/README.md#how-it-was-built-and-where-it-can-be-biased) and [Milky Way](../milky-way/README.md#how-it-was-built-and-where-it-can-be-biased). What can be biased here is the model of the paper, of the light and of the eye. Every source, with a mark that tells what was read, what was seen only in part and what is an assumption, is in [docs/RESEARCH.md](docs/RESEARCH.md).
+
+### What it relies on
+
+| Reference | Used for |
+|---|---|
+| 41 public ICC profiles: WhiteWall 13, Saal Digital 8, Epson 5, Moab 5, Kodak 3, Red River 3, Spectrum 2, one more lab 1, FOGRA 1 | Black and colour range of each paper |
+| DICOM PS3.14, the visibility of small steps of grey | Shape of the tone curve |
+| ICC.1:2022 and ISO 3664 | Light reflected by the room, and lighting levels |
+| Books and manuals on print sharpening | Amount and size of the sharpening |
+
+### What the comparisons say
+
+| Comparison | Result |
+|---|---|
+| The same paper, Fujifilm DP II glossy, in the profiles of two labs | Density of black 2.06 and 2.25. Fujifilm asks for 2.15 to 2.35. **The lab matters as much as the paper** |
+| Tone curve against a plain rescaling of lightness, matte paper at 500 lux | A grey of L\* 26 becomes 35.1 with one method and 34.5 with the other |
+| Light of a star after the resizing | Kept within 3% |
+| Prints measured with an instrument | **None.** This is the main gap: everything else is a calculation |
+
+### Choices that could bias every print
+
+| Choice | If it is wrong | How to notice |
+|---|---|---|
+| Blacks come from profiles, made with well kept printers. 18 of the 25 brand papers have a single profile | The real black is greyer, and the shadows come out **too dark** | The first visible box of the test sheet |
+| Instruments leave out the light reflected by the surface | The same, above all on matte photo paper | Look at the sheet where the print will hang |
+| A third of the profiles come from one lab, WhiteWall | The values lean towards its printers | Load the profile of your own lab |
+| The monitor is at 120 cd/m² | With a brighter one the photo was finished too dark, and the print will be **too dark** | Enter the real value under **Advanced** |
+| The DICOM curve describes small targets, not the look of a photo | Shadows lifted too much or too little | The five shadow values of the test sheet |
+| The sky gets a quarter of the lift, and contrast is added in the middle | Taste, judged on two photos, a Milky Way and an Orion. Faint clouds just above the sky may stay hidden | Lower **Sky darkness** |
+| General photo paper takes the low end of five types | On very good papers the correction is a little too strong | Choose the real paper |
+| Colours are compared on the white of the paper | A cream paper is shown as neutral | Only the sheet shows it |
+
+`examples/milky_way_sky.png` was made with Milky Way 1.1 and still has its false green and blue tones: use it to try the program, not to judge colours.
+
+To rebuild the paper values from the profiles: `python tools/measure_papers.py FOLDER_WITH_THE_PROFILES`. The most useful contribution is a photo of a test sheet, or better its measured densities, next to the settings used.
+
 ## Tests
 
 ```bash

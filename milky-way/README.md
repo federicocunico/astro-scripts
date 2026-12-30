@@ -122,6 +122,62 @@ pyscript Milky_Way.py --auto --tiff output
 
 Parameter names: `brightness`, `contrast`, `blackness`, `colour`, `green`, `temperature`, `tint`, `star_brightness`, `faint_stars`. Temperature and tint default to 0 and the others to 100.
 
+## How it was built, and where it can be biased
+
+Where the numbers inside the script come from, what they were compared with, and which choices could push every picture the same way. Measured on 30 December 2026 with version 1.2.
+
+### What it relies on
+
+| Number in the script | Where it comes from |
+|---|---|
+| `STAR_COLOUR`, the typical star: R/G 1.02, B/G 1.04 | Two fields of the same night, whose white balance was measured on 1001 and 490 single stars of the [Bright Star Catalogue](https://cdsarc.cds.unistra.fr/viz-bin/cat/V/50) and [SKY2000](https://cdsarc.cds.unistra.fr/viz-bin/cat/V/145), with a star like the Sun as white. The measures go from 0.97 to 1.02 and from 1.00 to 1.08 |
+| `BAND_COLOUR`, the Milky Way: R/G 1.18, B/G 0.83 | Mean along the band of the [Gaia DR3](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/355) flux maps (ESA/Gaia/DPAC, served by the CDS): light of the band minus the sky on its sides |
+| `BAND_RANGE`, R/G 1.07 to 1.34, B/G 0.71 to 0.93 | The extremes of the same maps |
+| Tone curve, sky colour, colour strength | Judged by eye on one photo. The strength of 1.5 makes up for the pale colours of a sensor: a real conversion for the X-T5 gives 1.34 to 1.40, the rest is taste |
+
+**Only one camera was used, a Fujifilm X-T5 with a 16 mm lens.** The example data in this folder is a small copy of the same photo the script was tuned on, so good results on it prove little.
+
+### A mistake to learn from
+
+Up to version 1.1 the typical star was R/G 1.22. That number had been measured on a stack already calibrated by hand in Siril, where red was about 20% too strong. The script therefore repeated the error on every picture, and called such a calibration "already balanced". **The tests passed, because the synthetic skies used the same wrong colours.** It came out only when the result was compared with catalogue stars and with Gaia.
+
+### What the comparisons say
+
+Error of the colour of the band against Gaia, in areas of 4 degrees, on a 69 degree field between galactic longitude 84 and 118:
+
+| How the data reached the script | Red, 1.1 | Red, 1.2 | Blue, 1.1 | Blue, 1.2 |
+|---|---|---|---|---|
+| Calibrated by hand, gradient already removed, with the earlier stack as reference | 18% | 9% | 9% | 8% |
+| Straight from the stack, with starmask | 14% | 10% | 10% | 9% |
+| Straight from the stack, without starmask | 21% | 10% | 9% | 8% |
+
+This is measured against the same source as `BAND_COLOUR`: it shows that the correction does its job, not that Gaia is right. The [Pioneer 10/11 sky maps](https://www.stsci.edu/~kgordon/pioneer_ipp/Pioneer_10_11_IPP.html) by K. D. Gordon owe nothing to Gaia and were taken beyond the zodiacal dust. In the same field:
+
+| Colour of the band | R/G | B/G |
+|---|---|---|
+| Version 1.1, first row above | 1.30 | 0.78 |
+| Version 1.2 | 1.16 | 0.80 |
+| Gaia | 1.18 | 0.82 |
+| Pioneer | 1.09 | 0.91 |
+
+Both references say that the red of version 1.1 was wrong. But **Pioneer suggests that the band is still too warm**, by about 6% in red and 12% in blue here, and by 6% and 8% on average along the whole Milky Way. Gaia counts only stars, while Pioneer also saw their light scattered by dust, which is bluer. The full table by longitude, and how to repeat it, are in the README of [Auto Stretch](../auto-stretch/README.md#how-it-was-built-and-where-it-can-be-biased).
+
+[Mellinger's colour panorama](https://ui.adsabs.harvard.edu/abs/2009PASP..121.1180M/abstract) was only looked at: it is public as JPEG, with an unknown tone curve, and its large-scale light comes from Pioneer.
+
+### Choices that could bias every picture
+
+| Choice | If it is wrong | How to notice |
+|---|---|---|
+| The typical star has the same colour in every Milky Way field | A field rich in blue or in reddened stars gets the wrong white, by about 5% in the two fields measured | Compare with [Auto Stretch](../auto-stretch/), which uses single stars of known colour |
+| An image within 10% of that white is left alone | Errors below 10% stay | The report gives the ratios found |
+| The band has one colour everywhere, half way between the one measured and the mean | Towards the centre of the Galaxy (real R/G up to 1.34) it comes out paler than it is, on the opposite side warmer | Use **Temperature**, or Auto Stretch, which knows the longitude. The centre has not been tested |
+| Colours are taken from an X-T5 | Another sensor sees Gaia's colours a little differently | Repeat the measure of the typical star on that camera |
+| Nothing in the Milky Way is green | **A wrong green balance is hidden** instead of showing | Set **Green removal** to 0 and look at the grey clouds |
+| The sky outside the band is empty and black | Real light at high latitude, and faint dust, are removed with the gradient | Compare with a dust map such as Planck 857 GHz |
+| The band is straight | A bent band in very wide panoramas is partly taken for sky | The dashed lines in the window |
+
+To check a new number, compare it with something that was not used to choose it, on a photo that was not used to tune the script.
+
 ## Tests
 
 ```bash

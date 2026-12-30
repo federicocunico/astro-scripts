@@ -122,8 +122,8 @@ Parameter names: `darkness`, `clouds`, `contrast`, `cores`, `colour`, `green`, `
 
 ## Limitations
 
-- **Recognising the sky is reliable for fields of 12 degrees or more**, which is up to about 110 mm with an APS-C camera. In a test on random positions it worked 11 times out of 12 at 12 degrees, 6 out of 12 at 8 degrees, and rarely below. It never gave a wrong position. When it fails, the colours are balanced on the average star instead, which can be wrong by 5-10%, and the flat is not checked.
-- **A missing flat is noticed and compensated, but not cured.** The loss of light is estimated from the sky and the stars. On one lens whose flat is known, the estimate was within about 5% from the centre to the corners. Dust spots on the sensor are not corrected, and the corners stay noisier. Faint, wide patches of colour can also be what is left of the correction, so do not take them for nebulae.
+- **Recognising the sky is reliable for fields of 12 degrees or more**, which is up to about 110 mm with an APS-C camera. In a test on random positions it worked 11 times out of 12 at 12 degrees, 6 out of 12 at 8 degrees, and rarely below. It never gave a wrong position. When it fails, the colours are balanced on the average star instead, and the flat is not checked. On four real stacks that balance was off by up to 7% in red and 13% in blue, mostly too blue.
+- **A missing flat is noticed and compensated, but not cured.** The loss of light is estimated from the sky and the stars. On one lens whose flat is known, the estimate was within about 5% from the centre to the corners. Dust spots on the sensor are not corrected, and the corners stay noisier. Faint patches wider than about 2.5 degrees can also be what is left of the correction, so do not take them for nebulae.
 - Lens flares and reflections from lamps stay in the picture.
 - A landscape must be masked to black first. For wide skies with the Milky Way, [Milky Way](../milky-way/) gives more control.
 - The built-in star separation is softer than StarNet inside bright nebulae.
@@ -132,6 +132,96 @@ Parameter names: `darkness`, `clouds`, `contrast`, `cores`, `colour`, `green`, `
 ## How it works
 
 See [docs/how-it-works.md](docs/how-it-works.md), which also lists the sources of the star catalogue.
+
+## How it was built, and where it can be biased
+
+Where the numbers inside the script come from, what they were compared with, and which choices could push every picture the same way. Measured on 30 December 2026 with version 1.2.
+
+### What it relies on
+
+| Reference | Used for |
+|---|---|
+| [Yale Bright Star Catalogue](https://cdsarc.cds.unistra.fr/viz-bin/cat/V/50) and [SKY2000](https://cdsarc.cds.unistra.fr/viz-bin/cat/V/145) | Inside the script: position, brightness and colour of 33,075 stars |
+| [Gaia DR3](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/355) flux maps (ESA/Gaia/DPAC, served by the CDS) | Inside the script: colour of the Milky Way every 30 degrees of longitude, the table `BAND` |
+| [Tycho-2](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/259) | Check only: the star catalogue |
+| [Pioneer 10/11 sky maps](https://www.stsci.edu/~kgordon/pioneer_ipp/Pioneer_10_11_IPP.html), by K. D. Gordon ([Gordon et al. 1998](https://ui.adsabs.harvard.edu/abs/1998ApJ...498..522G/abstract)) | Check only: the colour of the Milky Way. They were taken beyond the zodiacal dust, and owe nothing to Gaia |
+| Planck 857 GHz map (Planck Legacy Archive, served by the CDS) | Check only: whether faint clouds are real dust |
+| [Mellinger's colour panorama](https://ui.adsabs.harvard.edu/abs/2009PASP..121.1180M/abstract) | Looked at, not measured: it is public only as JPEG, with an unknown tone curve. Its large-scale light comes from Pioneer, so it is not a third opinion |
+
+Every real stack used came from **one camera, a Fujifilm X-T5, with two lenses**, 16 and 56 mm. The tone curve was judged by eye on a Milky Way and an Orion. The Pleiades were the first unseen test, and led to version 1.1, so they are no longer unseen.
+
+### What the comparisons say
+
+**Star catalogue against Tycho-2**, 407 stars in Cygnus and Cassiopeia: B-V differs by +0.004 on average, with a scatter of 0.03, and by more than 0.2 for 1% of the stars. Good.
+
+**Star colours after the white balance**, against black bodies seen on an sRGB monitor. The hue is right, but the colours are paler than real, because the script does not convert the colours of the sensor to those of the monitor:
+
+| B-V of the star | Real R/G, B/G | Auto Stretch |
+|---|---|---|
+| 0.0, blue | 0.76, 1.57 | 0.83, 1.23 |
+| 0.5 | 0.95, 1.08 | 0.98, 1.04 |
+| 1.0 | 1.15, 0.79 | 1.11, 0.91 |
+| 1.5, orange | 1.39, 0.57 | 1.26, 0.78 |
+
+**White balance when the sky is not recognised.** The same stacks were balanced with and without the recognition. The error leans towards **blue**:
+
+| Stack | Red | Blue |
+|---|---|---|
+| Milky Way, 60 s | -1% | +5% |
+| Milky Way, 40 s | -6% | +13% |
+| Orion | +1% | 0% |
+| Pleiades | -7% | +5% |
+
+The script supposes that the typical star has B-V = 0.5. That is true of the stars in its catalogue, where blue ones are over-represented. Among all the Tycho-2 stars of the same field the middle value is 0.66 at magnitude 6.5 to 8, and 0.90 at 8 to 9.
+
+**Colour of the Milky Way: Gaia against Pioneer.** Light of the band minus the sky on its sides, as the camera would see it:
+
+| Galactic longitude | Gaia, in the script (R/G, B/G) | Pioneer |
+|---|---|---|
+| 0, centre | 1.27, 0.77 | 1.19, 0.82 |
+| 30 | 1.34, 0.71 | 1.24, 0.79 |
+| 60, Cygnus | 1.22, 0.80 | 1.14, 0.87 |
+| 90 | 1.16, 0.84 | 1.10, 0.90 |
+| 120, Cassiopeia | 1.17, 0.84 | 1.10, 0.90 |
+| 150 | 1.27, 0.75 | 1.15, 0.86 |
+| 180, anticentre | 1.10, 0.90 | 1.04, 0.95 |
+| 210 | 1.07, 0.93 | 1.02, 0.98 |
+| 240 | 1.07, 0.93 | 1.03, 0.97 |
+| 270 | 1.12, 0.89 | 1.06, 0.94 |
+| 300 | 1.15, 0.85 | 1.09, 0.91 |
+| 330 | 1.25, 0.77 | 1.15, 0.85 |
+| Mean | 1.18, 0.83 | 1.11, 0.90 |
+
+The two agree on how the colour changes along the band (correlation 0.99), but **the table of the script is warmer: about 6% more red and 8% less blue**. Part of it is expected: Gaia counts only stars, while Pioneer also saw their light scattered by dust, which is bluer. Part may come from the conversions listed below. The 60 s Milky Way stack itself, on structures of 0.6 to 3.4 degrees, where the sky gradient does not matter, has 4% less red than Gaia predicts and the same blue within 3%, but single areas differ by up to 10% either way. So the truth is probably in between, and the table was left as it is.
+
+**False colours in the band.** Their size fell from 18% to 8% in red and from 9% to 5% in blue. This was measured against Gaia, the same source as the table: it shows that the correction does its job, not that Gaia is right. It was tried on one field only, longitude 84 to 118. The centre of the Galaxy has not been tested.
+
+**Faint clouds around the Pleiades against the Planck dust map.** Structures of 0.2 to 2.5 degrees agree well (rank correlation 0.7, and about 0 with the map mirrored): those clouds are real. Beyond 2.5 degrees there is no agreement (-0.3): in a stack without a flat, **wide patches are left-overs of the correction**.
+
+### Choices that could bias every picture
+
+| Choice | If it is wrong | How to notice |
+|---|---|---|
+| White is a star with B-V = 0.65, the Sun | Everything a little warm or cold. Other programs may use an average spiral galaxy instead | Compare with a photometric calibration set to the same white reference |
+| Typical star of B-V = 0.5 when the sky is not recognised | Too blue, up to 13% | Give a wider crop, or use **Temperature** |
+| Sensor response `SLOPES`, measured on one X-T5 | Used with fewer than 25 stars, without recognition, and to translate Gaia into camera colours | Fit the slopes on another camera and compare |
+| One balance for the whole picture | A field that reaches down to the horizon stays redder near it | Compare stars at the top and at the bottom |
+| Below the Milky Way, the sky is continued from its sides | Clouds of false colour, now corrected with `BAND` | They change when the frame is turned or moved |
+| Nothing in the sky is green | Oxygen nebulae and comets lose their colour, and **a wrong green balance is hidden** instead of showing | Set **Green removal** to 0 and look at the grey areas |
+| The typical sky goes to a fixed dark grey | A field full of faint nebulae looks emptier than it is | Compare with a dust map |
+| Black is the darkest 2% of the sky | Dust that fills the whole frame is taken for sky | The same |
+| Settings judged by eye on two fields | They follow the taste of one person | Try new targets before trusting the defaults |
+
+### Repeating the comparison
+
+1. Gaia: from [hips2fits](https://alasky.cds.unistra.fr/hips-image-services/hips2fits) ask for `CDS/P/DM/flux-Bp/I/355/gaiadr3`, and the same with `flux-G` and `flux-Rp`, as FITS in galactic coordinates, CAR projection, 720 x 100 pixels of 0.5 degrees, centred on the centre of the Galaxy (`ra=266.405`, `dec=-28.936`).
+2. Leave out the pixels brighter than 1.5 times the 90th percentile around them, which are single bright stars, and average the rest over 2.5 x 4.5 degrees (latitude x longitude).
+3. Turn BP-RP (zero points 25.3385 and 24.7479) into B-V with these approximate pairs: -0.25/-0.2, 0/0, 0.41/0.3, 0.66/0.5, 0.82/0.65, 1.0/0.8, 1.2/1.0, 1.42/1.2, 1.68/1.4, 2.1/1.6, 2.8/1.9. This is the weakest step for the reddest areas. G becomes the green channel by adding 0.17 d + 0.12 d² magnitudes, with d = (BP-RP) - 0.82.
+4. Red is green times exp(0.27 (B-V - 0.65)), blue is green times exp(-0.30 (B-V - 0.65)).
+5. For each 30 degrees of longitude, take the mean at latitudes below 9 degrees minus the mean between 15 and 22.
+6. Pioneer: the two files of the first iteration, same areas. They are in units of Sun-like stars, so B-V = 0.65 + 2.5 log10(red / blue) / 1.5, and then step 4. The factor 1.5 is approximate: 1.4 or 1.6 change the mean by 1%.
+
+**Before changing a number, compare it with something that was not used to choose it.** Mosaics such as Pan-STARRS cannot help with wide glows, because the sky is subtracted from each of their fields. For red nebulae there is the H-alpha map of [Finkbeiner 2003](https://ui.adsabs.harvard.edu/abs/2003ApJS..146..407F/abstract), `CDS/P/Finkbeiner`, which has not been used yet.
 
 ## Tests
 
