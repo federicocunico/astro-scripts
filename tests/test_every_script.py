@@ -1,6 +1,7 @@
 """Rules that every script of the collection has to follow (see CONTRIBUTING.md). New scripts are found by themselves."""
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -61,6 +62,14 @@ class TestRules:
     def test_window_opens_without_siril(self, script):
         r = run("-c", OPEN_WINDOW, script)
         assert r.returncode == 0 and "WINDOWS 1" in r.stdout, r.stderr
+
+    @pytest.mark.skipif(not shutil.which("make"), reason="make is not installed")
+    def test_make_command(self, script):
+        """`make <folder>` starts the script, with a file name that contains spaces and with options."""
+        make = lambda *a: subprocess.run(["make", "-C", ROOT, script.parent.name, f"RUN={sys.executable}", *a], capture_output=True, text=True, timeout=120)
+        r = make("ARGS=--version")
+        assert r.returncode == 0 and re.search(r"^\d+\.\d+$", r.stdout, re.M), r.stderr
+        assert f'{script.parent.name}/{script.name} "my photo.tif" --auto' in make("-n", "FILE=my photo.tif", "ARGS=--auto").stdout
 
     def test_errors_are_messages_not_tracebacks(self, script, tmp_path):
         bad = tmp_path / "bad.fit"

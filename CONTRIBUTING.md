@@ -16,6 +16,8 @@ my-script/
 
 Add a row to the table in the main [README](README.md) ✔. Everything is in English.
 
+`make my-script` works by itself, because the `Makefile` finds the script from its folder ✔.
+
 ## Standalone and Siril
 
 1. **Start with the package list** ✔, so that `uv run My_Script.py` works without installing anything:

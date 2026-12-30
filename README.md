@@ -9,6 +9,18 @@ A growing collection of small tools for astrophotography. Each script lives in i
 
 Every script has a window and a command line, and works with or without Siril.
 
+## Quick start
+
+From the folder of this repository:
+
+```bash
+make milky-way                       # opens the window
+make astro-print FILE=photo.tif      # opens the window with a photo
+make astro-print FILE=photo.tif ARGS="--auto --paper matte"
+```
+
+`make` alone lists the scripts. With [uv](https://docs.astral.sh/uv/) the packages are installed automatically. Otherwise `python3` is used, and the packages have to be installed first.
+
 ## Using a script on its own
 
 With Python 3.10 or later, install the packages listed in the README of the script, then:
