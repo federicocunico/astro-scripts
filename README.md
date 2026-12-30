@@ -5,7 +5,7 @@ A growing collection of small tools for astrophotography. Each script lives in i
 | Script | What it does | Runs in |
 |---|---|---|
 | [Milky Way](milky-way/) | Turns a linear starless stack into a finished night sky: black background, colourful star clouds, dark dust lanes | Siril 1.4+ or on its own |
-| [Astro Print](astro-print/) | Prepares a finished astrophoto for photographic paper: size, shadows, sharpening, and a test sheet | Siril 1.4+ or on its own |
+| [Astro Print](astro-print/) | Prepares a finished astrophoto for the paper you choose, from glossy photo paper to plain paper: size, shadows, sharpening, charts of what the paper can hold, and a test sheet | Siril 1.4+ or on its own |
 
 Every script has a window and a command line, and works with or without Siril.
 

@@ -99,7 +99,7 @@ def test_full_session_without_siril(example, tmp_path, monkeypatch):
 
         w.w["paper"].setCurrentIndex(w.w["paper"].findData("matte"))
         wait()
-        assert w.w["floor"].value() == 8 and w.w["dmax"].value() == 1.65 and "black is 16.7" in w.msg.text()
+        assert w.w["floor"].value() == 8 and w.w["dmax"].value() == 1.6 and "black is 18" in w.msg.text()
         w.w["size"].setEditText("9")
         w.w["sky"].setValue(150)
         wait()
@@ -119,6 +119,33 @@ def test_full_session_without_siril(example, tmp_path, monkeypatch):
     names = sorted(p.name for p in tmp_path.iterdir())
     assert names == ["milky_way_sky_print_5x9cm_matte.jpg", "milky_way_sky_print_5x9cm_matte.tif", "milky_way_sky_test_matte.jpg"]
     assert tifffile.imread(tmp_path / names[1]).shape == (585, 1063, 3)
+
+
+def test_photo_and_paper_range(example):
+    def steps(w, wait):
+        c = w.w["paper"]
+        assert w.params()["paper"] == "general" and not c.model().item(c.findText("KODAK")).isEnabled(), "headings cannot be chosen"
+        w.modes.button(3).click()
+        wait()
+        general = pixels(w)
+        assert w.view.real and w.view.img.width() <= w.view.width() * w.devicePixelRatioF()
+        c.setCurrentIndex(c.findData("plain"))
+        wait()
+        assert np.abs(pixels(w) - general).mean() > .5 and w.w["dmax"].value() == 1.15
+        before, b = w.chart.hue, w.view.box()
+        x0, y0, side, *_ = w.chart.disc
+        spot = QtCore.QPointF(b.x() + (x0 + side * .3) * w.chart.u / w.chart.W * b.width(), b.y() + (y0 + side * .8) * w.chart.u / w.chart.H * b.height()).toPoint()
+        QtTest.QTest.mouseClick(w.view, QtCore.Qt.MouseButton.LeftButton, pos=spot)
+        wait()
+        assert w.chart.hue != before and ap.hue_name(w.chart.hue) in ("cyan", "blue")
+        w.resize(900, 640)
+        wait()
+        assert w.view.img.width() <= w.view.width() * w.devicePixelRatioF() + 1, "the chart follows the window"
+        w.modes.button(2).click()
+        wait()
+        assert not w.view.real and w.point is None
+
+    drive(steps, image=example)
 
 
 def test_image_open_in_siril(example):
@@ -155,5 +182,8 @@ def test_screenshot(example):
         w.draw()
         QtTest.QTest.qWait(200)
         assert w.grab().save(str(root / "docs" / "window.png"))
+        w.modes.button(3).click()
+        QtTest.QTest.qWait(1500)
+        assert w.grab().save(str(root / "docs" / "ranges.png"))
 
     drive(steps, image=example)

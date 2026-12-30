@@ -157,7 +157,7 @@ def test_written_files(tmp_path):
     e = engine(sky())
     P = dict(size="6x8", fit="border", margin=.5)
     tif, jpg = e.render(P, str(tmp_path), "m42", True, True)
-    assert tif.endswith("m42_print_6x8cm_luster.tif")
+    assert tif.endswith("m42_print_6x8cm_general.tif")
     with tifffile.TiffFile(tif) as t:
         page = t.pages[0]
         a = page.asarray()
@@ -209,6 +209,75 @@ def test_profile_keeps_colours_inside_the_paper(tmp_path):
     assert (p.load(SRGB.enc(out))[0] < 1.1).all()
     assert np.abs(out[0, 2:] - SRGB.dec(colours)[0, 2:]).max() < .002, "printable colours are not touched"
     assert out @ SRGB.lum == pytest.approx(SRGB.dec(colours) @ SRGB.lum, abs=.002)
+
+
+# ---- papers and ranges
+def test_file_range_matches_known_colours():
+    r = ap.file_reach("srgb")
+    for L, C, hue in ((54.29, 106.8, 40.9), (87.82, 113.3, 134.4), (29.57, 131.2, 301.4)):      # red, green and blue of sRGB in CIELAB D50
+        assert float(r(L, hue)) == pytest.approx(C, abs=5)
+    assert float(ap.file_reach("adobe")(80, 150)) > float(r(80, 150)) + 15
+
+
+def test_every_paper_has_sound_data():
+    tables = ap.paper_reach()
+    volume = {k: float((np.asarray(t) ** 2).sum()) for k, t in tables.items()}
+    assert list(tables) == list(ap.PAPERS) and len({v["label"] for v in ap.PAPERS.values()}) == len(ap.PAPERS)
+    for k, p in ap.PAPERS.items():
+        black = ap.lightness(np.array(10 ** -p["dmax"]))
+        assert 1 < p["dmax"] < 2.7 and 20 < tables[k].max() < 130
+        assert tables[k][np.array(ap.REACH_L) < black - 5].max(initial=0) == 0, f"{k}: colours below its own black"
+    assert volume["baryta"] > volume["glossy"] > volume["matte"] > volume["plain"]
+    assert volume["general"] < min(volume[k] for k in ("glossy", "luster", "photo-matte", "baryta")), "the general paper promises less than the others"
+
+
+def test_measuring_a_profile_finds_its_range(tmp_path):
+    path = tmp_path / "srgb.icc"
+    path.write_bytes(SRGB.icc)
+    assert np.abs(ap.PrinterProfile(str(path), SRGB).reach.table - ap.Reach(ap.measure_reach(SRGB.icc)).table).max() < .01
+    assert float(ap.PrinterProfile(str(path), SRGB).reach(50, 45)) == pytest.approx(float(ap.file_reach("srgb")(50, 45)), abs=1), "same answer from the coarse and the fine grid"
+
+
+def test_vivid_colours_are_reported_and_dulled_in_the_simulated_print():
+    e, grey = engine(sky(stars=False, colour=(3., .3, .3))), engine(sky(stars=False))
+    r = e.report(dict(paper="plain", colour=200))
+    assert r["out_of_gamut"] > 5 and "more vivid than this paper" in " ".join(r["warnings"])
+    assert grey.report(dict(paper="plain"))["out_of_gamut"] == 0
+    # one blue, bright enough for every black: photo paper holds it, plain paper does not
+    blue = SRGB.dec(np.array([[[.35, .42, .7]]], np.float32))
+    held = {k: bool(e.outside(blue, e.params(dict(paper=k)))[0, 0]) for k in ("baryta", "glossy", "general", "plain")}
+    assert held == dict(baryta=False, glossy=False, general=False, plain=True)
+    seen = {k: float(np.ptp(e.on_paper(SRGB.enc(blue), e.params(dict(paper=k))))) for k in held}
+    assert seen["baryta"] > seen["plain"] + .05
+    assert np.ptp(grey.preview(dict(paper="plain")), axis=-1).max() < .06, "greys stay grey"
+
+
+def test_density_set_by_hand_moves_the_range_with_the_black():
+    e = engine(sky())
+    P = e.params(dict(paper="glossy", dmax=1.6))
+    assert float(e.reach(P)(16., 40)) < 6 and float(e.reach(P)(99.9, 40)) < 3
+    assert float(e.reach(P)(60, 40)) == pytest.approx(float(e.reach(e.params(dict(paper="glossy")))(54, 40)), abs=.5), "60 is as far between black 18 and white as 54 is between black 5.7 and white"
+
+
+@pytest.mark.parametrize("size", [(1720, 1240), (560, 404)])
+def test_range_chart(example, size):
+    e = ap.Engine(*ap.read_image(example))
+    c = ap.RangeChart(e, dict(paper="glossy"), *size)
+    assert c.image.shape == (size[1], size[0], 3) and c.image.dtype == np.uint8
+    r = e.report(dict(paper="glossy"))
+    assert c.sky[0] == pytest.approx(r["sky_screen"], abs=.1) and c.sky[2] == pytest.approx(r["sky_paper"], abs=.2) and c.black == pytest.approx(r["paper_black"], abs=.1)
+    assert 100 > c.share > ap.RangeChart(e, dict(paper="matte"), *size).share > ap.RangeChart(e, dict(paper="plain"), *size).share > 10
+    # a click on the circle gives the hue of that point
+    x0, y0, side, ma, mb, half = c.disc
+    for hue in (20, 150, 290):
+        a, b = 60 * np.cos(np.radians(hue)), 60 * np.sin(np.radians(hue))
+        at = ((x0 + (a - ma + half) / (2 * half) * side) * c.u / c.W, (y0 + (mb + half - b) / (2 * half) * side) * c.u / c.H)
+        assert c.pick(*at) == pytest.approx(hue, abs=1) and ap.hue_name(hue).capitalize() in c.describe(*at)
+    assert c.pick(.9, .1) is None
+    x0, x1, y0, y1, wide = c.cut
+    assert "The paper reaches 0, the file" in c.describe((x0 + 3) * c.u / c.W, (y1 - 3) * c.u / c.H)
+    x0, x1, y0, y1 = c.scale
+    assert "darker than this paper" in c.describe((x0 + 2) * c.u / c.W, (y0 + 5) * c.u / c.H) and "Lightness 50" in c.describe((x0 + x1) / 2 * c.u / c.W, (y0 + 5) * c.u / c.H)
 
 
 # ---- advice

@@ -11,7 +11,8 @@ WHAT IT DOES
      with a curve computed from the image: black stays the black of the paper, nebulae come up;
   3. optionally keeps the colours inside the gamut of a printer / paper ICC profile;
   4. sharpens for the print resolution, leaving out sky noise and star halos;
-  5. writes a 16-bit TIFF (or a dithered JPEG) at the exact size, and a test sheet.
+  5. writes a 16-bit TIFF (or a dithered JPEG) at the exact size, and a test sheet;
+  6. shows where the tones and the colours of the photo fall inside the file and inside the paper.
 
 HOW TO USE IT
   Standalone:   python Astro_Print.py photo.tif          (opens the window)
@@ -22,13 +23,16 @@ HOW TO USE IT
 The reasons behind every number are in docs/RESEARCH.md. No data is sent over the network.
 """
 import argparse
+import base64
 import importlib.util
 import json
 import math
 import os
 import struct
 import sys
+import zlib
 from concurrent.futures import ThreadPoolExecutor
+from functools import cached_property, lru_cache
 
 NEEDS = {"numpy": "numpy", "scipy": "scipy", "PIL": "pillow", "tifffile": "tifffile", "imagecodecs": "imagecodecs", "PyQt6": "PyQt6"}
 try:
@@ -47,17 +51,94 @@ import tifffile
 from PIL import Image, ImageCms, ImageDraw, ImageFont
 from scipy import ndimage as ndi
 
-VERSION = "1.0"
+VERSION = "1.1"
 Image.MAX_IMAGE_PIXELS = None
 
-# Dmax: maximum density of the paper. floor: first value (0-255) that prints lighter than black. See docs/RESEARCH.md
+# dmax: density of the darkest black, relative to the white of the paper, measured on public ICC profiles.
+# floor: first value (0-255) that prints lighter than black. sharp: how much the paper blurs. See docs/RESEARCH.md
+def _paper(group, label, dmax, matte=False, floor=None, sharp=None):
+    return dict(group=group, label=label, dmax=dmax, floor=(8 if matte else 0) if floor is None else floor, sharp=sharp or (1.15 if matte else 1.))
+
+
 PAPERS = {
-    "glossy": dict(label="Lab photo paper, glossy", dmax=2.25, floor=0, sharp=1.0),
-    "luster": dict(label="Lab photo paper, luster / satin", dmax=2.2, floor=0, sharp=1.0),
-    "metallic": dict(label="Lab photo paper, metallic / pearl", dmax=2.3, floor=0, sharp=1.0),
-    "baryta": dict(label="Inkjet, glossy or baryta", dmax=2.4, floor=0, sharp=1.0),
-    "matte": dict(label="Inkjet, matte or cotton", dmax=1.65, floor=8, sharp=1.15),
+    "general": _paper("When in doubt", "General photo paper", 2.1),
+    "glossy": _paper("By type, any brand", "Photo paper, glossy", 2.2),
+    "luster": _paper("By type, any brand", "Photo paper, semi-gloss (luster, satin)", 2.2),
+    "photo-matte": _paper("By type, any brand", "Photo paper, matte", 2.2),
+    "metallic": _paper("By type, any brand", "Photo paper, metallic / pearl", 2.05),
+    "baryta": _paper("By type, any brand", "Inkjet photo paper, glossy or baryta", 2.4),
+    "matte": _paper("By type, any brand", "Inkjet art paper, matte or cotton", 1.6, True),
+    "plain": _paper("By type, any brand", "Plain paper", 1.15, True, sharp=1.25),
+    "fuji-dp2-glossy": _paper("Fujifilm", "Fujifilm Crystal Archive DP II glossy", 2.15),
+    "fuji-dp2-silk": _paper("Fujifilm", "Fujifilm Crystal Archive DP II silk", 2.09),
+    "fuji-dp2-matte": _paper("Fujifilm", "Fujifilm Crystal Archive DP II matte", 2.15),
+    "fuji-maxima": _paper("Fujifilm", "Fujifilm Crystal Archive Maxima matte", 2.31),
+    "fuji-pearl": _paper("Fujifilm", "Fujifilm Crystal Archive Pearl (metallic)", 2.04),
+    "fuji-flex": _paper("Fujifilm", "Fujifilm Fujiflex, high gloss", 2.16),
+    "fuji-velvet": _paper("Fujifilm", "Fujifilm Crystal Archive Velvet, deep matte", 1.33, sharp=1.15),
+    "kodak-endura": _paper("Kodak", "Kodak Endura Premier", 2.22),
+    "epson-traditional": _paper("Epson", "Epson Traditional Photo / Exhibition Fiber", 2.44),
+    "epson-metallic": _paper("Epson", "Epson Metallic Photo", 2.43),
+    "epson-hot-press": _paper("Epson", "Epson Hot Press, matte cotton", 1.63, True),
+    "hahnemuhle-photo-rag": _paper("Hahnemühle", "Hahnemühle Photo Rag, matte cotton", 1.7, True),
+    "hahnemuhle-photo-rag-baryta": _paper("Hahnemühle", "Hahnemühle Photo Rag Baryta", 2.43),
+    "hahnemuhle-fineart-baryta": _paper("Hahnemühle", "Hahnemühle FineArt Baryta", 2.49),
+    "hahnemuhle-metallic": _paper("Hahnemühle", "Hahnemühle Photo Rag Metallic", 2.24),
+    "canson-baryta": _paper("Canson Infinity", "Canson Baryta Prestige II", 2.6),
+    "canson-rag": _paper("Canson Infinity", "Canson Rag Photographique, matte cotton", 1.46, True),
+    "ilford-smooth-pearl": _paper("Ilford", "Ilford Galerie Smooth Pearl", 1.99),
+    "redriver-gloss": _paper("Red River", "Red River UltraPro Gloss", 2.35),
+    "redriver-luster": _paper("Red River", "Red River UltraPro Luster", 2.35),
+    "redriver-matte": _paper("Red River", "Red River Polar Matte", 1.58, True),
+    "moab-luster": _paper("Moab", "Moab Lasal Exhibition Luster", 2.4),
+    "moab-baryta": _paper("Moab", "Moab Juniper Baryta Rag", 2.39),
+    "moab-metallic": _paper("Moab", "Moab Slickrock Metallic Pearl", 2.43),
+    "moab-entrada": _paper("Moab", "Moab Entrada Rag, matte cotton", 1.58, True),
 }
+# Largest chroma each paper can hold (papers x lightness x hue), compressed. Rebuilt by tools/measure_papers.py
+REACH_L = (5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 95)
+REACH = (
+    "c-qBUX?GM!l8h^_DoIE}NFbnT8k#<K|Nk%Ax3ja|po6N)Ga|;!J*p&V`pp;Ku4bM@r>e3tEX>`^JY>w5U(T4spS3YLXZ*ujW3#cwxyto9udQA1g3Js2y>-4h`(w_h)-4eito1hWr>oj0n{9k%{Tw52"
+    "T;-H9Z_}-o&3tXbj5iqT>lo#F-Gyp1y*EA$3;sJa`upIWuiW_7_<EU>@xdm%L7vG~&G-s8UeD2Z-UZj@l&uTxc!_s*M=?+H!pmlkyk|X~;%)VLv+ZYj+RVjRAC`_knyb5Ek=x|RwL70`uGBx<jCeWz"
+    "Suk<wE7Sl|D!4g$D}b=_!};276L52pzYu%?AFj7&|D4mQ^@}{A_nDu-hd;d++?FNsp(-v6*MVEUC2nz&wN!#P@vN%Pz%ArmOn6yE-0(5PEdV#y05{wwCq4i^-1w>;3T}L=$G8pOz|C604R3qeZUi@L"
+    "(>HO$by=fx@qimQ-3TQJ)3<OF!qwKuYb>vkM)=Sqd^_MKuj50W|6|T)W{+EtPjD`DPwsciC9kKfxFw@}vp4fgFl3UoC~o+DSA{M4X8NVzhBr9Dt=jWVa7*M{5=#FCH)8$3x0J@^n|#|0-^A_mZu}Cr"
+    "J>Nc0F@J&EUl@n~S@5I9Ba}K7+_>PQ`<RZ6pOwST9P0FLNaqH1N_<?%rB0jEe!E;^Me_kS!L?hvTjG{Rt_5(!RB)?^TQIwY^;pld)Nuu9!}t?$n}M6FZ6p+E5_qC!dJWuG#4X9~%~I<0Dr4i;(SUCR"
+    "!jOm9`uQvqw{AO3vYUAku7}uhMa}gc@J#zUeZcK%J8}~XZh$14zxfKb6s*w~$%mrvtbmU&)&e)>Tl4h4V>%Vwq$e1y->QB3$B-@xZdj!3A^CPZ-Y+k}H^rqXby}}#e>=amA@|zf7VU2VrEG?G#<xBC"
+    "o2!W@$Yz9Z;}5vfOwoD)4!GexKD5&n-nnX{O{{jTed06tb`;#6*3%A~fXB>Q3-z?(Be$<^`Y9gxCjCuH>-rwg^tiv}U>*o(1xkF+Ca;oGQYzI^9DG>srgWOqK^MH0d)LP!`dH3;T?n3U#lx?retuz$"
+    ">>y~-P#Cyabhhb-Z1=j*uwjv(SoQKV`sygSwdiNOZlx}MgFtMtNZi(O$tFc|-T#_>3*w?_nMg_`63bWhkJ(kn5G1!u(k3UYo7XQh%Q5ACHxhmJL)<@vH5MA0cbh-^McPl&CS+?VsSE#c)<WHD<@fsX"
+    "WM3+Zyx$A_vr9P{>64ZaP)AG+B+m%5QT=tYr<Dg`(ko*|?K!p2!Vxd!{m%JObtKqG`28Z?@&k|@Sl5*y-=RVj6(4>y?2!0po}^70iW5i-9{O&b%(4?C*{oUE)iJ+!FNT|5c9XcN=<(UAUp{@B_PAy3"
+    "`Tu`kfsHfAFE1W*tA*%pUlW1<{oFdzkOgg}_W(}*?hX1dD~>fKZB^>bRnNhzz<)-;!SOnq%_)DmHn|_Ak6GzD_|Zu#z1rLh0STP`sANx{Ok3?*^2n-+@h{YIcu$+T+u2I>${l=D^)VkCH_HQJC*=+v"
+    "x^O!}7rg8UwkQ`pZBB>Has?fco-F-MbYZnNck@dyLzWWiqQg~J`+j_HJ$(q+LK&c*2K>L8pbO1J{xqmZEE%6Jee8Aiq6<EW4Kz_WiT;+IUp?r86+QLMta{pQ(Z|RrQ?!0raYx$c&;{-P@}0UMOTXHT"
+    "D%Uyv8(sKXXF(74J=5h}d>sYDa?9)Ue^M9BUT38T0H5}3^Etu4^+jjJ*Z_p}k@>h>TR*7I*19nG-qvqM_>ftBZ&&(X<wQ?&s0R9zIz-V0%XZa_#H}H2Hp*IK@o!g|x{yqqMaD!gfSc;Vc{B8L(No#e"
+    "dS1z|uWv@)T=Z0gG}h9>U*D)dF$diKiVpz7`Wkr&Yx%&py4jI$wlMiYPtR_qcxK)F;6sf1ke&FDMezx`hx8%#cA<Y8#n;x4{M$}_FL6`fE4YDgdmn=DdmkcFGm8(I5?r+UkVkxb@FDovJ>OJM+s!b^"
+    "(>~%G_4EaBQ@$0Cs(cGqpGQ$^<r~^tKG-(ZQR0+N?vhy>8&lC@?K9qW5qe7hpuR1YdiBRge=g6^VnvC(kJ3T0+LQBtj4#35iF@kR-%)>$PVW03b5Q>lU{$%r;O$X2?}*R9dJJByK66UdRNFThOr!60"
+    "c~K*cPEa-57pU~LN6Dd1Wogugs@`4Toy}#8#Es7>o;!r`gf{NzVkiDBE3eRNCh7m-&HdiL3A@lrE8)hf*8HVD1bj<>tB>)E%*y%`Vsv)S`}}1UwnppJ!40TBLP6nN>gN2T__s;)5ddjF4=eR=Vbs1?"
+    "7w=iETKKnj$gM-+OjMr&d|dx76HnNix>EmUi+=;2&6rJak^M6#^>1VGZzg}sznwRa{TrX*!M~N<T6%TV{`UH|R~G%-{#FCt^oWWm-<6X(&9e%f6Se}*=KOyr=7m9+Y(-Y+D^{m>+jxmSrq5Oxt<xIq"
+    "`gVC`;4ApTz`#iwR$b#iPd_7<iSMntNS`gbP<hsABRs4_BC##0SU1CK@xA1s1}(9Iz8gdrXo9rb3vSIQy708=`+3d}{jHjr7uesZ3%HVt7uEh2UfvvZK|^QyKXo2XTy&L|1$`jK;;TioNuJ|RbAnGE"
+    "l%JK<3UF;uM$;SU_#~LLi_T9R3w3%0{}z{Qb=;D<FjI1t?@Y3WG%S6r@Xc4JcA3<Tn+IK>W4PRip60K0;rf1znj_LfgnC$(7*IFx-_1V5qL1hg-{fsFN8)(I3R!hN(9Qpu(wX(rj_?er%spDk_3#_B"
+    "?)9R*By^qn5YYv>u5+X|AfNu6HD`Iv_3S;MXx(!j64~G2<|r^WmRyfIJ%XNEZDVdy+y>-=(4E9o^l?8A8J{TMHa+oq$n~@4`incYb!B$pTonHn&No`V54qmw^k^EwFXyR@YgJ86rj9i6?s)9usm3V*"
+    "vJ%e1YtNe*IcqK&RC&!VZ95MW_%kgf=i6cue41wDtVwfg(-;|IR5eU6bJn7I(MUj*oQ3`U9hJD1yx&;rg42Qw$XN~K3a>ZR1*<tLG(Qqg4*nJqR9A9V!<^MVOKB$tjwaxcv*6!;zWqqHGe@YIGODK+"
+    "_GU^2I4zNo55Ng*_|8_5kK(e=r?!$uckVQOUe2?^z(yampM|q!J6)PIl`LGbSP1LMGECRZO@dp1V<j1?wo3E#gRx`Dr)^>eA|L=zaZCC#-qAa$@Be^3l3ZUA=18X?`SiC;9>#)OW<KSFtuDA_qzQgU"
+    "7?#0PQ}U_c2A?Iv9pb+dXaD~GlL|n=ZJ$ri!j0xrm-53*@_Xge^w7k#Y2lOBX*uYxmwf6B5<)sxdP-{D=TlBJUfc9#J`GOt>3bLYl24`Yp(w;fKjhP-)^<@bK|U4V0v9BFgMkyTL!E7rPv`!SPkFsM"
+    "=J)m0KA*a%x&G^X>NG^T@7D4waW`eCqC*r(nn%)&6rk*QIe>1+^=6R<%x4p*(a-=Va=n!S2Kt=@deAnqB9QCnk&!)AI-B&`O+Nr1&N;n5<a)vFZKf+uoQ`U)pJhf<KhHAHG?N5W85ps5)PmdU#rSD="
+    "$n^)@T=?bgk1ujPWhm!|ITBrwYV1nrs!Vah6dwYd#uKA+B)Oe0KK6dh7uW~!y)a@{BX_&r_7VG=C%GQlEKgdu9r_{qd7ftA=Bss*c~RB*)GzQGei)fcyVWvLAUvbV@+;?WJ?gRUAV4ume}hNC^$r1p"
+    "u;VsMPE)B<y#92%m;kk9K*nZRsZ+?p(a~b;GA?YerN322GMIfHZ+A0^n{_~m?#m6Y-;N(;aLFS85kvE6{$`z27n&jVW_6hVI1oY$soPHR3G*p;nh(wQLZptTyZ99DO!F0j5#Ebt3Ve1W_E+Ya%&S&*"
+    "K6Ky!^0>5j!rrAtgZyFsM#@wza=Z{PbK?9P^k>7mLw^Hq!sWyKZHkP)A|sFIZznW{vl_VhkuEgPQ{L<*>9&XYoA{7l?l^xt2q&Ou#EzUcAE)$a{^q{+y`IqV;~wd(qcZS-A&n_@G418T)e;)2y1OBs"
+    "OBw%gLMG=|ZQFldE;vq9JZo|r?`qvN4%a!VFTv}iAh9MG+WCF9gX9R`uDJ1#ahlxp8!E8Z98pstQF!FK`yIIL=zBxO8(K5UY_$F<yB3K9_oq{X*zhS3v0109Cn){RDBC7yV|e5veqX;#|J<l8$a~zl"
+    "#`-@u|24?`gt$q6tMXU#-Xa+t5zqTN<-{?B)iA_UCP58v-Ujj1&3fDdAEQ2=Q-3jJp*<S5$Wt6u(<;>~x9A|ZU3%!L69GW~KQc&EH2JLD_vrW#0As7JqlMs3VtdnXrfPW@=c^XCL8BwzypuXj1L_g7"
+    "Lc&QHM$x`Sou2dyk6acWR4`Uy&!7vgUY{(W_O!s;iL2tCmO5QNZzru&?QdGA)sNH7z_~%r-+SKscVAsP_&}Mqv(NzWa?as+$^TZyj<pBR(hrgsL=P(NFq&vAdOFE`sVaGPKkvmA(bFKKA|vx&>@jqq"
+    "uI0RDo^|lC*Hc4X$V)#i`JfBF=DgQa7er6h^p|-rJ^^|<s*II7{afH#b6Buvj$n{nZKil){E&3Mgau0ws!#4F^fy1Mc0)fvJ=KMQbIV1J++h0A8Yzffl{WF(`aDXhHAnz*@CW}k@?6ICv-sW`HjlbM"
+    "@4N7PVHhLN2VJ7K%%UaXgAGmY=|gzlh%fjJ_R=@VvrnKSH1TYo92Vn6;Q|P+&Ss>dabXml^z6f~X>Zrp`F=YwzsO;p72gZ#3RmG1HjTjTeJ}mP{`|#0D%e%#IjZ1eeUVRekaU`2$qU|d;>$W+<?Rd$"
+    "KBt54m0sH%!6dyvjwpGd&N`oKyGhPvCY^~@t$L`ch6S6!pLryVzTwy^i@!qv`5kzE7ChUqKr=Z##S^$+fKR0URsnW6TJd<^*Kfeo69S;Y-pFhjJ_P;5H&;0gThWD*PrY05(VAaA|0!(e;jwy7$yx5n"
+    ">f@wWO6$tO9DK+l?pd=E)z$iPMgmn85^-Dhxz)?$5`0_7VS1K%+($o#_+>O_t*3Fm&biEyU=%brbj^&Mg{4fIOPeUZrK)lN<q>Y}BGy(WECxBt3vN{tr1AteOWf)tIm?MIOmZyas{?M4>bu7c36#u#"
+    "ky5|ac%#pT5@pA3KimViTyV?wfZJ*NXBnUEJ?eKIbr_v}=0|6XZQh?`=ug2F>p973e}=2ShAwmEuS_m^A-JqRdDHyP`f-#NRk^5<JTn-6fZ`6Ehtx9pkiiFF@bn=S{GnIA$>A<Oqq)Q#+vCG|mX+xx"
+    "b%7nHeaZgz@COYt%;5Jo@Nd%gN`Eu9&gn7VSeAi<vi0Hobl=gjC-a0{pO*rFsjT)h)FaPNqmB%mo}Z!skLCe<GiA;jxH3H$ou}oso<re!Q;So<b%&CEZ|UDy?rp8USLT28Z(&12ffy@)I3oEJz85|u"
+    "k2y1+5*y}I)}x%C@~~`~&<%~%6km&ft1oTd?xv-jpE57V`KfO{+<z>%m9<#S^-ns~skE(qUI-~YCXJPF4_#a9c&tp4=mlK0>Zf!jF;Ht?eOhQ%yD?toMJIdA3t97fJC4h>(f-CEY!atgw_%zW<oZb_"
+    "t~_^^T+ew3a=mr)5N#H_A_F)2H<y2P!R{i@of{cUS(%3fk2-Dn--s1*U@y9WntuaI9CP$GFVey^jTYbg%*1Wasi?KZhg56Xs&}`ahT?nm{M1qxT)0|p558B<_>^yHUuN9dTyfsL$}u0#tqR{@;4}K$"
+    "-tjpB4o%|-6?B3AUwWxuTG^}SXzJnLQkf+9+DOo->NOn2Yol`{di$i_zpaoZ!M9oeZltZF<}Z%<sSAlY)K+cMKlYG$h=uRv`5?B5{w+zUqkn_%tvL(xagj7KsaJ#~piVEM8RfiQ4lm0b3A(v@+yBwa"
+    "Qyuu$2;ZKCKUGF-nRS1+4yQ*vfB7RFITzEsW?cF6CP&3N5=E3;@5<lpc+_5kPacGp98>AJgPb4!<ic)D63va~{kT7`cRJ^^oFh3IaFkphkRyPMj6ZeYTh8k{_@pn+>(#%7?rFN|XPv+4u-|E}e}DJs"
+    "5pG<>zW^7BUt$"
+)
 LIGHTS = {"museum": ("Museum, dim (50 lux)", 50), "home": ("Home, evening (150 lux)", 150),
           "bright": ("Bright room or picture light (300 lux)", 300), "iso": ("Print viewing standard (500 lux)", 500)}
 SIZES = ["10x15", "13x18", "15x20", "20x30", "30x40", "30x45", "40x60", "50x70", "50x75", "60x90", "70x100"]
@@ -65,7 +146,7 @@ NAMED = {"A5": (14.8, 21.), "A4": (21., 29.7), "A3": (29.7, 42.), "A3+": (32.9, 
 SPACES = {"srgb": "sRGB", "adobe": "Adobe RGB (1998)"}
 
 DEFAULTS = dict(
-    paper="luster", light="home", screen=120, dmax=0.0, floor=-1, glass=False,       # dmax 0 and floor -1: from the paper
+    paper="general", light="home", screen=120, dmax=0.0, floor=-1, glass=False,       # dmax 0 and floor -1: from the paper
     size="auto", fit="keep", border="black", margin=0.0, ppi=300, space="srgb", profile="", distance=0,
     brightness=100, shadows=100, sky=100, contrast=100, colour=100, colour_noise=50, stars=100, sharpness=100)
 
@@ -73,7 +154,7 @@ PAPER_WHITE = .89       # reflectance of the reference print medium (ICC.1)
 PRINT_FLARE = .0075     # viewing flare of the reference print environment (ICC.1, 6.3.3)
 GLASS_FLARE = .01       # extra veil of ordinary picture glass (assumption)
 SCREEN_FLARE = .0025    # black of a monitor in a dim room, 400 times darker than white (assumption)
-D50 = np.array([.9642, 1., .8249])
+LAB_ICC = ImageCms.ImageCmsProfile(ImageCms.createProfile("LAB")).tobytes()
 
 
 # ------------------------------------------------------------------ colour and perception
@@ -128,6 +209,51 @@ def cms(a, src, dst, cin="rgb", cout="rgb", bpc=False, intent=1):
     return imagecodecs.cms_transform(a, src, dst, colorspace=cin, outcolorspace=cout, outdtype="float32", intent=intent, flags=flags)
 
 
+class Reach:
+    """Largest chroma that a paper or a file can hold, for every lightness and hue (CIELAB)."""
+
+    def __init__(self, table, levels=REACH_L):
+        t = np.pad(np.asarray(table, np.float32), ((1, 1), (0, 0)))             # nothing at black and at white
+        self.table, self.levels = np.concatenate([t, t[:, :1]], 1), np.array([0, *levels, 100.])
+
+    def __call__(self, L, hue):
+        L, hue = np.broadcast_arrays(np.asarray(L, float), np.asarray(hue, float))
+        at = [np.interp(L, self.levels, np.arange(len(self.levels))).ravel(), (hue % 360 / 360 * (self.table.shape[1] - 1)).ravel()]
+        return ndi.map_coordinates(self.table, at, order=1, output=np.float32).reshape(L.shape)
+
+
+def measure_reach(icc, kind="rgb", levels=REACH_L, hues=24):
+    """Goes to the profile and back with more and more vivid colours, until they no longer come back the same."""
+    h, L = np.meshgrid(np.arange(hues) * 2 * np.pi / hues, np.array(levels, float))
+    lo, hi = np.zeros(h.shape), np.full(h.shape, 180.)
+    for _ in range(10):
+        C = (lo + hi) / 2
+        want = np.stack([L, C * np.cos(h), C * np.sin(h)], -1).astype(np.float32)
+        device = np.clip(cms(want, LAB_ICC, icc, "lab", kind), 0, 100 if kind == "cmyk" else 1)
+        good = np.sqrt(((cms(device, icc, LAB_ICC, kind, "lab") - want) ** 2).sum(-1)) < 2.5
+        lo, hi = np.where(good, C, lo), np.where(good, hi, C)
+    return lo
+
+
+@lru_cache(None)
+def paper_reach():
+    t = np.frombuffer(zlib.decompress(base64.b85decode("".join(REACH))), np.uint8).reshape(len(PAPERS), len(REACH_L), -1)
+    return dict(zip(PAPERS, np.cumsum(t, -1, dtype=np.uint8) * 2.))
+
+
+@lru_cache(None)
+def file_reach(space):
+    levels = tuple(range(1, 100))
+    return Reach(measure_reach(Space(space).icc, "rgb", levels, 144), levels)
+
+
+HUES = ((10, "pink"), (55, "red"), (82, "orange"), (112, "yellow"), (165, "green"), (235, "cyan"), (308, "blue"), (345, "magenta"), (361, "pink"))
+
+
+def hue_name(h):
+    return next(name for top, name in HUES if h % 360 < top)
+
+
 class PrinterProfile:
     """What a printer / paper ICC profile says about black and about reproducible colours."""
 
@@ -138,24 +264,27 @@ class PrinterProfile:
         if self.icc[36:40] != b"acsp" or kind not in (b"RGB ", b"CMYK"):
             raise ValueError(f"{os.path.basename(path)}: an RGB or CMYK printer profile is required")
         self.kind, self.space = kind.strip().decode().lower(), space
-        self.lab_icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("LAB")).tobytes()
         black = self.print_lab(np.zeros((1, 1, 3), np.float32))[0, 0, 0]
         self.black = float(np.clip(((black + 16) / 116) ** 3 if black > 8 else black / 903.3, 0, .2))
-        self.table = self._gamut()
+
+    @cached_property
+    def reach(self):
+        return Reach(measure_reach(self.icc, self.kind))
 
     def print_lab(self, encoded):
         dev = cms(encoded, self.space.icc, self.icc, "rgb", self.kind, bpc=True)
-        return cms(dev, self.icc, self.lab_icc, self.kind, "lab")
+        return cms(dev, self.icc, LAB_ICC, self.kind, "lab")
 
     def on_screen(self, encoded, screen):
         """Colours of the print, paper black included, relative to paper white."""
-        return cms(self.print_lab(encoded), self.lab_icc, screen.icc, "lab", "rgb")
+        return cms(self.print_lab(encoded), LAB_ICC, screen.icc, "lab", "rgb")
 
-    def _gamut(self, n=33):
+    @cached_property
+    def table(self, n=33):
         """For a grid of colours: chroma divided by the largest chroma the paper can hold."""
         g = np.linspace(0, 1, n, dtype=np.float32)
         rgb = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(1, -1, 3)
-        to_lab = lambda a: cms(a, self.space.icc, self.lab_icc, "rgb", "lab")
+        to_lab = lambda a: cms(a, self.space.icc, LAB_ICC, "rgb", "lab")
         lab, x = to_lab(rgb), self.space.dec(rgb)
         Y = (x @ self.space.lum)[..., None]
 
@@ -165,7 +294,7 @@ class PrinterProfile:
             for _ in range(9):
                 k = (lo + hi) / 2
                 want = colour(k[None, :, None])
-                got = cms(cms(want, self.lab_icc, self.icc, "lab", self.kind), self.icc, self.lab_icc, self.kind, "lab")
+                got = cms(cms(want, LAB_ICC, self.icc, "lab", self.kind), self.icc, LAB_ICC, self.kind, "lab")
                 ok = np.hypot(got[0, :, 1] - want[0, :, 1], got[0, :, 2] - want[0, :, 2]) < 3
                 lo, hi = np.where(ok, k, lo), np.where(ok, hi, k)
             return 1 / np.maximum(lo, .05)
@@ -488,6 +617,27 @@ class Engine:
         Y = (x @ self.space.lum)[..., None]
         return np.clip(Y + (x - Y) * soft[..., None].astype(np.float32), 0, 1)
 
+    def reach(self, P):
+        """What the paper can hold. With a density set by hand, the measured shape moves with the black."""
+        if self.profile:
+            return self.profile.reach
+        r = Reach(paper_reach()[P["paper"]])
+        was, now = (float(lightness(np.array(10. ** -d))) for d in (PAPERS[P["paper"]]["dmax"], P["dmax"] or PAPERS[P["paper"]]["dmax"]))
+        return r if was == now else lambda L, hue: r(100 - (100 - np.asarray(L, float)) * (100 - was) / (100 - now), hue)
+
+    def print_colours(self, x, P):
+        """Lightness, chroma and hue that a linear image asks the paper for."""
+        black = self.paper(P)[0]
+        lab = cms(self.space.enc(black + (1 - black) * x), self.space.icc, LAB_ICC, "rgb", "lab")
+        return lab[..., 0], np.hypot(lab[..., 1], lab[..., 2]), np.degrees(np.arctan2(lab[..., 2], lab[..., 1])) % 360
+
+    def outside(self, x, P, colours=None):
+        """Where the paper cannot hold the colour: exact with an ICC profile, typical of the paper without."""
+        if self.profile:
+            return self.profile.load(self.space.enc(x)) > 1
+        L, C, hue = colours or self.print_colours(x, P)
+        return (C > 4) & (L > lightness(np.array(self.paper(P)[0])) + 5) & (C > self.reach(P)(L, hue) + 3)
+
     # ---- detail
     def halo(self, P, g):
         """Width of the sharpening halo in pixels: 1/100 inch at 50 cm, never above 1/50 inch."""
@@ -585,7 +735,10 @@ class Engine:
             x = screen.dec(np.clip(self.profile.on_screen(v, screen), 0, 1))
         else:
             x = self.space.dec(v)
+            _, C, hue = colours = self.print_colours(x, P)
             x = black + (1 - black) * x
+            Y = (x @ self.space.lum)[..., None]
+            x = Y + (x - Y) * np.minimum(1, np.maximum(self.reach(P)(colours[0], hue), 4) / np.maximum(C, 4))[..., None]     # colours the paper cannot hold
             if not self.space.srgb:
                 x = screen.dec(np.clip(cms(self.space.enc(x), self.space.icc, screen.icc), 0, 1))
         return screen.enc((x + flare) / (1 + flare))
@@ -649,9 +802,9 @@ class Engine:
             w.append(f"Only {g['real']:.0f} real pixels per inch at this size: it will look soft from close up. Choose a smaller size.")
         if out["sky_paper"] - base > 16:
             w.append("The sky will print grey: raise 'Sky darkness' if you want it closer to black.")
-        if self.profile:
-            r = self.profile.load(self.space.enc(self.tone(self.small, P, c)))
-            out["out_of_gamut"] = round(float((r > 1).mean()) * 100, 1)
+        out["out_of_gamut"] = round(float(self.outside(self.tone(self.small, P, c), P).mean()) * 100, 1)
+        if out["out_of_gamut"] >= 1 and not self.profile:
+            w.append("Some colours are more vivid than this paper can print: load its ICC profile under Advanced to bring them in gently, or lower 'Colour intensity'.")
         return out
 
     def summary(self, P=None):
@@ -659,8 +812,7 @@ class Engine:
         t = (f"{r['size_cm'][0]:g} x {r['size_cm'][1]:g} cm, {r['pixels'][0]} x {r['pixels'][1]} px at {r['ppi']:g} ppi (the photo has {r['source_ppi']}). "
              f"Sky: L* {r['sky_screen']:g} on screen, {r['sky_paper']:g} on paper, where black is {r['paper_black']:g}. "
              f"Shadows lost in the black of the paper: {r['lost_before']:g}% unprepared, {r['lost_after']:g}% prepared.")
-        if r["out_of_gamut"] is not None:
-            t += f" Colours the paper cannot hold: {r['out_of_gamut']:g}% (compressed)."
+        t += f" Colours the paper cannot hold: {r['out_of_gamut']:g}% (compressed)." if self.profile else f" Colours this paper cannot hold: about {r['out_of_gamut']:g}%."
         return t, r["warnings"]
 
     # ---- output
@@ -769,6 +921,207 @@ class Engine:
         return path
 
 
+# ------------------------------------------------------------------ where the photo falls inside file and paper
+class RangeChart:
+    """Tones and colours of the photo, inside what the file and the paper can hold. `image` is ready to show or save."""
+    BACK, TEXT, NOTE, GRID = (27, 29, 34), (239, 239, 239), (156, 156, 156), (58, 62, 71)
+    FILE, PAPER, PHOTO = (51, 140, 237), (231, 102, 36), (190, 194, 202)        # blue and orange: told apart by colour-blind eyes too
+    CELL = 2.                                                                    # size of a cell, in units of L*, a*, b*
+
+    def __init__(self, engine, P=None, width=1720, height=1240, hue=None, live=False):
+        self.e, self.P, self.live = engine, engine.params(P), live
+        self.W, self.H, self.u = width, height, min(width / 860, height / 620)
+        e, P, curve = engine, self.P, engine.curve(self.P)
+        x = e.tone(e.small, P, curve)
+        self.colours = L, C, h = [a.ravel() for a in e.print_colours(x, P)]
+        self.out = e.outside(x, P, self.colours if not e.profile else None).ravel()
+        self.paper, self.file = e.reach(P), file_reach(e.space.name)
+        self.black = float(lightness(np.array(e.paper(P)[0])))
+        if hue is None:                                                          # the hue the paper cuts most, or the most present one
+            n = np.bincount((h // 10).astype(int) % 36, C * (self.out if self.out.mean() > .005 else C > 6), 36)
+            hue = float(np.argmax(ndi.uniform_filter1d(n, 3, mode="wrap")) * 10 + 5)
+        self.hue = hue % 360
+        l, a = np.meshgrid(np.arange(2.5, 100, 2.5), np.arange(0, 360, 5.), indexing="ij")
+        inside, whole = self.paper(l, a) * (l > self.black), self.file(l, a)
+        self.share = float((np.minimum(inside, whole) ** 2).sum() / (whole ** 2).sum()) * 100
+        self.im = Image.new("RGB", (width * 2, height * 2), self.BACK)           # shapes at twice the size, then reduced: smooth edges
+        self.d, self.words = ImageDraw.Draw(self.im, "RGBA"), []
+        self.tones(curve)
+        self.wheel()
+        self.slice()
+        self.legend()
+        im = self.im.resize((width, height), Image.Resampling.BOX)
+        d = ImageDraw.Draw(im)
+        for x, y, t, size, ink, anchor in self.words:
+            d.text((x * self.u, y * self.u), t, ink, font=ImageFont.load_default(size * self.u), anchor=anchor)
+        self.image = np.asarray(im)
+
+    # ---- drawing, in units of 1/860 of the width
+    def text(self, x, y, t, size=12, ink=None, anchor="la"):
+        self.words.append((x, y, t, size, ink or self.NOTE, anchor))
+
+    def head(self, x, y, title, note):
+        self.text(x, y, title, 16, self.TEXT)
+        self.text(x + ImageFont.load_default(16 * self.u).getlength(title) / self.u + 10, y + 4, note)
+
+    def line(self, xy, ink, width=2., close=False):
+        k = 2 * self.u
+        xy = [(a * k, b * k) for a, b in xy]
+        self.d.line(xy + xy[:2] * close, tuple(ink), max(1, round(width * k)), joint="curve")
+
+    def dashes(self, x0, y0, x1, y1, ink):
+        n = max(1, round(math.hypot(x1 - x0, y1 - y0) / 10))
+        for i in range(n):
+            a, b = i / n, (i + .6) / n
+            self.line([(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a), (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b)], ink, 1.5)
+
+    def rect(self, x0, y0, x1, y1, ink, radius=0):
+        k = 2 * self.u
+        self.d.rounded_rectangle((x0 * k, y0 * k, max(x1 * k, x0 * k + 1), y1 * k), radius * k, tuple(ink))
+
+    def fill(self, xy, ink):
+        k = 2 * self.u
+        self.d.polygon([(a * k, b * k) for a, b in xy], tuple(ink))
+
+    def cells(self, box, n, m, count, out, hue):
+        """The photo as cells coloured by hue, stronger where there is more of it. White: the paper cannot hold them."""
+        x0, y0, x1, y1 = [round(q * 2 * self.u) for q in box]
+        lab = np.stack([np.full(hue.shape, 66.), 46 * np.cos(np.radians(hue)), 46 * np.sin(np.radians(hue))], -1).astype(np.float32)
+        ink = np.clip(cms(lab, LAB_ICC, Space("srgb").icc, "lab", "rgb"), 0, 1) * 255
+        ink = np.where((out > count / 2)[..., None], 255, ink)
+        a = np.where(count > 0, 70 + 185 * np.log1p(count) / np.log1p(max(count.max(), 1)), 0)
+        a = np.where(out > count / 2, 230, a)
+        cell = Image.fromarray(np.dstack([ink, a]).astype(np.uint8), "RGBA").resize((x1 - x0, y1 - y0), Image.Resampling.NEAREST)
+        self.im.paste(cell, (x0, y0), cell)
+
+    # ---- tones
+    def tones(self, curve):
+        e = self.e
+        Y, black = (e.small @ e.space.lum).ravel(), 10 ** -9 + float(e.paper(self.P)[0])
+        on = lambda y: lightness(black + (1 - black) * y)
+        new, sky = np.interp(Y, *curve), float(np.interp(e.sky, lightness(curve[0]), curve[0]))
+        self.sky = [e.sky, float(on(sky)), float(on(np.interp(sky, *curve)))]
+        x0, x1, top, step = 196, 842, 52, 47
+        self.scale = (x0, x1, top, top + 3 * step)
+        X = lambda L: x0 + (x1 - x0) * L / 100
+        self.head(18, 12, "Tones", "how much of the photo lies at each lightness; a print starts from the black of its paper, not from zero")
+        for i, (name, L, low, ink) in enumerate((("On the monitor", lightness(Y), 0, self.FILE), ("Printed as it is", on(Y), self.black, self.PAPER),
+                                                 ("Printed after preparation", on(new), self.black, self.PAPER))):
+            y = top + (i + 1) * step - 12
+            bins = np.linspace(low, 100, max(8, round((100 - low) * 2)) + 1)
+            n = np.sqrt(ndi.gaussian_filter1d(np.histogram(np.maximum(L, low), bins)[0].astype(float), 1.2))
+            n = n / n.max() * (step - 18)
+            xy = [(X(v), y - q) for v, q in zip((bins[1:] + bins[:-1]) / 2, n)]
+            self.fill([(X(low), y), (X(low), xy[0][1])] + xy + [(X(100), y)], (*self.PHOTO, 60))
+            self.line([q for q, v in zip(xy, n) if v > .15], self.PHOTO, 1.5)
+            self.rect(X(low), y + 2, X(100), y + 7, ink, 2.5)
+            self.line([(X(self.sky[i]), y - step + 9), (X(self.sky[i]), y)], self.TEXT, 1)
+            self.text(X(self.sky[i]) + 4, y - step + 6, f"sky {self.sky[i]:.0f}", 11, self.TEXT)
+            self.text(18, y - 8, name, 13, self.TEXT, "lm")
+        y = top + 3 * step + 4
+        self.dashes(X(self.black), top + step - 2, X(self.black), y - 6, self.NOTE)
+        self.text(X(self.black) + (4 if self.black < 80 else -4), y - 1, f"paper black {self.black:.0f}", 11)
+        for j in range(100):
+            self.rect(X(j), y + 14, X(j + 1), y + 22, (round(255 * float(Space("srgb").enc(np.array(((j + 16.5) / 116) ** 3 if j > 8 else j / 903.3)))),) * 3)
+        for v in (0, 25, 50, 75, 100):
+            self.text(X(v), y + 25, {0: "0 black", 100: "white 100"}.get(v, str(v)), 11, anchor={0: "la", 100: "ra"}.get(v, "ma"))
+
+    # ---- all the colours, from above
+    def wheel(self):
+        x0, y0, size = 18, 296, 284
+        hues, levels = np.arange(0, 360, 2.5), np.arange(1., 100)
+        edge = {k: r(levels[:, None], hues[None]) for k, r in (("file", self.file), ("paper", self.paper))}
+        edge["paper"] = edge["paper"] * (levels[:, None] > self.black)
+        edge = {k: v.max(0) for k, v in edge.items()}
+        edge["paper"] = ndi.gaussian_filter1d(edge["paper"], 2.5, mode="wrap")   # measured every 15 degrees: the corners are not real
+        cos, sin = np.cos(np.radians(hues)), np.sin(np.radians(hues))
+        a, b = edge["file"] * cos, edge["file"] * sin
+        ma, mb, half = (a.max() + a.min()) / 2, (b.max() + b.min()) / 2, max(np.ptp(a), np.ptp(b)) / 2 * 1.12
+        n = int(2 * half / self.CELL) + 1
+        half = n * self.CELL / 2
+        X, Y = lambda q: x0 + (q - ma + half) / (2 * half) * size, lambda q: y0 + (mb + half - q) / (2 * half) * size
+        self.disc = (x0, y0, size, ma, mb, half)
+        self.head(x0, y0 - 40, "Colours", "from above: grey in the centre, vivid outside")
+        for r in (50, 100):
+            self.line([(X(r * c), Y(r * s)) for c, s in zip(cos, sin)], self.GRID, 1, True)
+        L, C, h = self.colours
+        i, j = np.floor((mb + half - C * np.sin(np.radians(h))) / self.CELL).astype(int), np.floor((C * np.cos(np.radians(h)) - ma + half) / self.CELL).astype(int)
+        k = np.clip(i, 0, n - 1) * n + np.clip(j, 0, n - 1)
+        count, out = np.bincount(k, None, n * n).reshape(n, n), np.bincount(k, self.out, n * n).reshape(n, n)
+        gb, ga = np.mgrid[:n, :n]
+        self.cells((x0, y0, x0 + size, y0 + size), n, n, count, out, np.degrees(np.arctan2(mb + half - (gb + .5) * self.CELL, (ga + .5) * self.CELL + ma - half)))
+        for key, ink in (("file", self.FILE), ("paper", self.PAPER)):
+            self.line([(X(r * c), Y(r * s)) for r, c, s in zip(edge[key], cos, sin)], ink, 2, True)
+        c, s = math.cos(math.radians(self.hue)), math.sin(math.radians(self.hue))
+        self.dashes(X(0), Y(0), X(edge["file"][int(self.hue / 2.5)] * c), Y(edge["file"][int(self.hue / 2.5)] * s), self.TEXT)
+        for name, at in (("red", 38), ("yellow", 98), ("green", 142), ("cyan", 205), ("blue", 285), ("magenta", 330)):
+            r, c, s = float(max(edge[k][int(at / 2.5)] for k in edge)), math.cos(math.radians(at)), math.sin(math.radians(at))
+            self.text(X(r * c) + 7 * c, Y(r * s) - 9 * s, name, 11, anchor=("l" if c > .3 else "r" if c < -.3 else "m") + "m")
+
+    # ---- one hue, from dark to light
+    def slice(self):
+        x0, x1, y0, y1 = 388, 842, 296, 552
+        levels = np.linspace(0, 100, 201)
+        f, p = self.file(levels, self.hue), self.paper(levels, self.hue) * (levels > self.black)
+        wide = max(f.max(), p.max(), 40) * 1.08
+        n, m = 50, int(wide / self.CELL) + 1
+        wide = m * self.CELL
+        X, Y = lambda C: x0 + (x1 - x0) * C / wide, lambda L: y1 - (y1 - y0) * L / 100
+        self.cut = (x0, x1, y0, y1, wide)
+        name = hue_name(self.hue)
+        self.head(x0, y0 - 40, name.capitalize() + " shades", "cut along the dashed line" + (": click another hue on the left" if self.live else ""))
+        for v in (0, 25, 50, 75, 100):
+            self.line([(x0, Y(v)), (x1, Y(v))], self.GRID, 1)
+            self.text(x0 - 6, Y(v), {0: "black", 100: "white"}.get(v, str(v)), 11, anchor="rm")
+        for v in range(0, int(wide * .84), 25):
+            self.text(X(v), y1 + 5, "grey" if v == 0 else str(v), 11, anchor="la" if v == 0 else "ma")
+        self.text(x1, y1 + 5, "more vivid", 11, anchor="ra")
+        L, C, h = self.colours
+        near = np.abs((h - self.hue + 180) % 360 - 180) < 15
+        k = np.clip((100 - L[near]) / 2, 0, n - 1).astype(int) * m + np.clip(C[near] / self.CELL, 0, m - 1).astype(int)
+        count, out = np.bincount(k, None, n * m).reshape(n, m), np.bincount(k, self.out[near], n * m).reshape(n, m)
+        self.cells((x0, y0, x1, y1), n, m, count, out, np.full((n, m), self.hue))
+        for edge, ink in ((f, self.FILE), (p, self.PAPER)):
+            on = levels >= (self.black if ink == self.PAPER else 0)
+            xy = [(X(c), Y(l)) for c, l in zip(edge[on], levels[on])]
+            self.line([(X(0), xy[0][1])] + xy, ink, 2)
+
+    def legend(self):
+        y, name = 600, PAPERS[self.P["paper"]]["label"] if not self.e.profile else os.path.basename(self.P["profile"])
+        name = (name if len(name) < 46 else name[:44] + "…") + f": about {self.share:.0f}% of {SPACES[self.P['space']].split(' (')[0]}"
+        lost = self.out.mean() * 100
+        x = 18
+        for kind, t in (("line", (self.FILE, SPACES[self.P["space"]].split(" (")[0] + ", the file")), ("line", (self.PAPER, name)),
+                        ("cell", ((214, 120, 128), "the photo")), ("cell", ((255, 255, 255), "outside the paper: " + ("none" if not lost else "under 0.1%" if lost < .1 else f"{lost:.1f}%")))):
+            if kind == "line":
+                self.line([(x, y), (x + 18, y)], t[0], 2.5)
+            else:
+                self.rect(x + 6, y - 5, x + 16, y + 5, t[0], 2)
+            self.text(x + 24, y, t[1], 12, self.TEXT, "lm")
+            x += 24 + ImageFont.load_default(12 * self.u).getlength(t[1]) / self.u + 22
+
+    # ---- what is under the pointer
+    def pick(self, fx, fy):
+        """Hue of a point of the circle, given as fractions of the picture; None elsewhere."""
+        x0, y0, size, ma, mb, half = self.disc
+        a, b = (fx * self.W / self.u - x0) / size * 2 * half - half + ma, mb + half - (fy * self.H / self.u - y0) / size * 2 * half
+        return math.degrees(math.atan2(b, a)) % 360 if abs(a - ma) <= half and abs(b - mb) <= half and math.hypot(a, b) > 3 else None
+
+    def describe(self, fx, fy):
+        x, y = fx * self.W / self.u, fy * self.H / self.u
+        x0, x1, y0, y1 = self.scale
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            L = (x - x0) / (x1 - x0) * 100
+            return f"Lightness {L:.0f}" + (": darker than this paper can print" if L < self.black else "")
+        x0, x1, y0, y1, wide = self.cut
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            L, C = (y1 - y) / (y1 - y0) * 100, (x - x0) / (x1 - x0) * wide
+            p = float(self.paper(L, self.hue)) if L > self.black else 0.
+            return f"{hue_name(self.hue).capitalize()}, lightness {L:.0f}, vividness {C:.0f}\nThe paper reaches {p:.0f}, the file {float(self.file(L, self.hue)):.0f}"
+        h = self.pick(fx, fy)
+        return "" if h is None else f"{hue_name(h).capitalize()}\nClick to see it from dark to light"
+
+
 # ------------------------------------------------------------------ Siril side
 class Siril:
     """Thin wrapper: everything also works without Siril."""
@@ -831,7 +1184,11 @@ def run_headless(a, siril, P):
     for w in warnings:
         siril.log(w, "warn")
     folder = a.output or os.path.dirname(os.path.abspath(path))
-    if a.test_sheet:
+    if a.ranges:
+        os.makedirs(folder, exist_ok=True)
+        files = [free_name(os.path.join(folder, f"{stem(path)}_range_{e.params(P)['paper']}.png"))]
+        Image.fromarray(RangeChart(e, P).image).save(files[0])
+    elif a.test_sheet:
         files = [e.test_sheet(P, folder, stem(path), a.crop, a.test_size, a.jpeg)]
     else:
         files = e.render(P, folder, stem(path), not a.no_tiff, a.jpeg or a.no_tiff)
@@ -847,15 +1204,17 @@ def run_gui(siril, image=None, start=None, on_ready=None):
     class View(QtWidgets.QWidget):
         """Preview on a neutral background. A click goes to the real print pixels of that point and back."""
         clicked = QtCore.pyqtSignal(float, float)
-        resized = QtCore.pyqtSignal()
+        resized, hovered = QtCore.pyqtSignal(), QtCore.pyqtSignal(float, float, QtCore.QPoint)
 
         def __init__(self):
             super().__init__()
-            self.img, self.real = None, False
+            self.img, self.real, self.back = None, False, "#4a4a4a"
             self.setMinimumSize(560, 400)
+            self.setMouseTracking(True)
 
-        def set_image(self, rgb, real):
-            a = (np.clip(rgb, 0, 1) * 255 + .5).astype(np.uint8).copy(order="C")
+        def set_image(self, rgb, real, back="#4a4a4a"):
+            a = (rgb if rgb.dtype == np.uint8 else np.clip(rgb, 0, 1) * 255 + .5).astype(np.uint8).copy(order="C")
+            self.back = back
             self.img = QtGui.QImage(a.data, a.shape[1], a.shape[0], a.shape[1] * 3, QtGui.QImage.Format.Format_RGB888).copy()
             self.real = real
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -869,7 +1228,7 @@ def run_gui(siril, image=None, start=None, on_ready=None):
 
         def paintEvent(self, ev):
             p = QtGui.QPainter(self)
-            p.fillRect(self.rect(), QtGui.QColor("#4a4a4a"))
+            p.fillRect(self.rect(), QtGui.QColor(self.back))
             if self.img is None:
                 p.setPen(QtGui.QColor("#d0d0d0"))
                 p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Choose a finished photo (TIFF, PNG, FITS, JPEG) or drop it here")
@@ -877,11 +1236,17 @@ def run_gui(siril, image=None, start=None, on_ready=None):
             p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, not self.real)
             p.drawImage(self.box(), self.img)
 
+        def where(self, ev):
+            b, q = self.box(), ev.position()
+            return ((q.x() - b.x()) / b.width(), (q.y() - b.y()) / b.height()) if b.contains(q) else None
+
         def mousePressEvent(self, ev):
-            if self.img is not None:
-                b, q = self.box(), ev.position()
-                if b.contains(q):
-                    self.clicked.emit((q.x() - b.x()) / b.width(), (q.y() - b.y()) / b.height())
+            if self.img is not None and (q := self.where(ev)):
+                self.clicked.emit(*q)
+
+        def mouseMoveEvent(self, ev):
+            if self.img is not None and (q := self.where(ev)):
+                self.hovered.emit(*q, ev.globalPosition().toPoint())
 
         def resizeEvent(self, ev):
             self.resized.emit()
@@ -908,6 +1273,7 @@ def run_gui(siril, image=None, start=None, on_ready=None):
             self.setAcceptDrops(True)
             self.resize(1280, 820)
             self.engine, self.job, self.from_siril, self.point, self.quiet = None, None, False, None, True
+            self.chart, self.hue = None, None
             self.setStyleSheet("""
                 QWidget{background:#1b1d22;color:#e4e6ea;font-size:13px}
                 QLineEdit,QComboBox,QDoubleSpinBox{background:#101114;border:1px solid #3a3e47;border-radius:4px;padding:4px}
@@ -920,7 +1286,8 @@ def run_gui(siril, image=None, start=None, on_ready=None):
                 QScrollBar:vertical{background:#1b1d22;width:8px;margin:0} QScrollBar::handle:vertical{background:#444955;border-radius:4px;min-height:30px}
                 QScrollBar::add-line,QScrollBar::sub-line,QScrollBar::add-page,QScrollBar::sub-page{height:0;background:none}
                 QCheckBox::indicator{width:14px;height:14px;border:1px solid #6d727c;border-radius:3px;background:#101114}
-                QCheckBox::indicator:checked{background:#ffbe5a}
+                QCheckBox::indicator:checked{background:#ffbe5a} QAbstractItemView::item:disabled{color:#ffbe5a}
+                QAbstractItemView::item{padding:3px} QAbstractItemView::item:selected{background:#383d47}
                 QSlider::groove:horizontal{height:4px;background:#3a3e47;border-radius:2px}
                 QSlider::handle:horizontal{width:14px;margin:-6px 0;border-radius:7px;background:#ffbe5a}""")
             root = QtWidgets.QHBoxLayout(self)
@@ -956,6 +1323,8 @@ def run_gui(siril, image=None, start=None, on_ready=None):
                 c = QtWidgets.QComboBox()
                 for value, text in items:
                     c.addItem(text, value)
+                    if value is None:                       # a heading
+                        c.model().item(c.count() - 1).setEnabled(False)
                 c.setEditable(editable)
                 c.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                 c.setMinimumContentsLength(10)
@@ -996,7 +1365,15 @@ def run_gui(siril, image=None, start=None, on_ready=None):
             h.addWidget(self.file, 1); h.addWidget(b)
             L.addLayout(h)
             head("Print")
-            combo("paper", "Paper", [(k, v["label"]) for k, v in PAPERS.items()], "Sets how black the paper can get").currentIndexChanged.connect(self.paper_changed)
+            items, group = [], None
+            for k, v in PAPERS.items():
+                items += [(None, v["group"].upper())] * (v["group"] != group) + [(k, v["label"])]
+                group = v["group"]
+            c = combo("paper", "Paper", items, "Sets how black the paper can get and which colours it can hold. If you do not know, leave the general one")
+            c.setMaxVisibleItems(24)
+            c.setItemDelegate(QtWidgets.QStyledItemDelegate(c))         # lets the style sheet colour the headings
+            c.view().setMinimumWidth(330)
+            c.currentIndexChanged.connect(self.paper_changed)
             combo("size", "Size (cm)", [("auto", "Automatic")] + [(x, x) for x in SIZES] + [(x, x) for x in NAMED], "Automatic: the largest common size with 300 real pixels per inch. You can also type 45x60, or 45 for the long side", True)
             combo("fit", "Paper shape", [("keep", "Same as the photo"), ("border", "Fill with a border"), ("crop", "Crop to fill")])
             combo("light", "Where it hangs", [(k, v[0]) for k, v in LIGHTS.items()], "The dimmer the light, the more the shadows need to come up")
@@ -1027,7 +1404,7 @@ def run_gui(siril, image=None, start=None, on_ready=None):
             h.addWidget(self.profile, 1); h.addWidget(b); h.addWidget(c)
             L.addLayout(h)
             slider("floor", "First visible step", 0, 30, "From the test sheet: the first box you can tell from black")
-            number("dmax", "Paper density (Dmax)", 1.2, 3., .05, 2, "", tip="From the data sheet of the paper. Ignored when an ICC profile is set")
+            number("dmax", "Paper density (Dmax)", 1., 3., .05, 2, "", tip="From the data sheet of the paper. Ignored when an ICC profile is set")
             number("screen", "Monitor brightness", 60, 400, 10, 0, " cd/m²", tip="Of the monitor on which the photo was finished. Laptops at full brightness reach 300 and more")
             number("distance", "Viewing distance", 0, 500, 10, 0, " cm", "automatic", "Used for the width of the sharpening")
             combo("border", "Border colour", [("black", "Black"), ("white", "White")])
@@ -1050,7 +1427,8 @@ def run_gui(siril, image=None, start=None, on_ready=None):
             right, bar = QtWidgets.QVBoxLayout(), QtWidgets.QHBoxLayout()
             self.modes = QtWidgets.QButtonGroup(self)
             for i, (mode, text, tip) in enumerate((("screen", "On the monitor", "The photo as it is"), ("plain", "Printed as it is", "Simulated print of the untouched photo"),
-                                                   ("prepared", "Printed after preparation", "Simulated print of the prepared file"))):
+                                                   ("prepared", "Printed after preparation", "Simulated print of the prepared file"),
+                                                   ("range", "Photo and paper range", "Where the tones and the colours of the photo fall inside the file and inside the paper"))):
                 b = QtWidgets.QPushButton(text)
                 b.setCheckable(True); b.setProperty("mode", mode); b.setToolTip(tip); b.setChecked(mode == "prepared")
                 self.modes.addButton(b, i)
@@ -1062,7 +1440,8 @@ def run_gui(siril, image=None, start=None, on_ready=None):
             right.addLayout(bar)
             self.view = View()
             self.view.clicked.connect(self.zoom)
-            self.view.resized.connect(lambda: self.point and self.later())
+            self.view.resized.connect(lambda: (self.point or self.mode() == "range") and self.later())
+            self.view.hovered.connect(self.explain)
             right.addWidget(self.view, 1)
             self.msg = QtWidgets.QLabel("")
             self.msg.setWordWrap(True)
@@ -1161,7 +1540,7 @@ def run_gui(siril, image=None, start=None, on_ready=None):
                 return e
 
             def ok(e):
-                self.engine, self.point, self.from_siril = e, None, path is None
+                self.engine, self.point, self.hue, self.from_siril = e, None, None, path is None
                 self.file.setText(path or siril.path() or "Image open in Siril")
                 self.draw()
                 if on_ready:
@@ -1203,7 +1582,17 @@ def run_gui(siril, image=None, start=None, on_ready=None):
         def mode(self):
             return self.modes.checkedButton().property("mode")
 
+        def explain(self, x, y, at):
+            text = self.chart.describe(x, y) if self.chart and self.mode() == "range" else ""
+            QtWidgets.QToolTip.showText(at, text, self.view) if text else QtWidgets.QToolTip.hideText()
+
         def zoom(self, x, y):
+            if self.mode() == "range":
+                h = self.chart.pick(x, y) if self.chart else None
+                if h is not None:
+                    self.hue = h
+                    self.draw()
+                return
             self.point = None if self.point else (x, y)
             self.draw()
 
@@ -1213,16 +1602,19 @@ def run_gui(siril, image=None, start=None, on_ready=None):
             if self.job is not None:
                 return self.timer.start()
             try:
-                P = self.params()
-                if self.point:
-                    r = self.view.devicePixelRatioF()
+                P, r = self.params(), self.view.devicePixelRatioF()
+                if self.mode() == "range":
+                    w = int(min(self.view.width(), self.view.height() * 860 / 620) * r)
+                    self.chart = RangeChart(self.engine, P, w, round(w * 620 / 860), self.hue, live=True)
+                    self.view.set_image(self.chart.image, True, "#1b1d22")
+                elif self.point:
                     x, y = self.point
                     g = self.engine.layout(self.engine.params(P))
                     x, y = (x * g["W"] - g["x"]) / g["w"], (y * g["H"] - g["y"]) / g["h"]
                     self.view.set_image(self.engine.close_up(P, x, y, int((self.view.width() - 24) * r), int((self.view.height() - 24) * r), self.mode()), True)
                 else:
                     self.view.set_image(self.engine.preview(P, self.mode()), False)
-                self.hint.setText("Real print pixels. Click to go back" if self.point else "Click the photo to see the real print pixels")
+                self.hint.setText("Point at the charts to read them" if self.mode() == "range" else "Real print pixels. Click to go back" if self.point else "Click the photo to see the real print pixels")
                 text, warnings = self.engine.summary(P)
                 self.say("\n".join([text] + warnings), bool(warnings))
             except Exception as e:
@@ -1256,7 +1648,9 @@ def main():
     p.add_argument("image", nargs="?", help="finished photo: TIFF, PNG, FITS or JPEG (default: the image open in Siril)")
     p.add_argument("--auto", action="store_true", help="save the file without opening the window")
     p.add_argument("--output", help="folder for the results (default: next to the photo)")
-    p.add_argument("--paper", choices=PAPERS)
+    p.add_argument("--paper", choices=PAPERS, metavar="PAPER", help="kind or brand of paper, see --list-papers (default: general)")
+    p.add_argument("--list-papers", action="store_true", help="list the papers and stop")
+    p.add_argument("--ranges", action="store_true", help="save the chart of tones and colours inside file and paper, instead of the final file")
     p.add_argument("--light", choices=LIGHTS, help="where the print will hang")
     p.add_argument("--size", help="30x45, A3, or 45 for the long side, in cm (default: automatic)")
     p.add_argument("--fit", choices=("keep", "border", "crop"))
@@ -1271,6 +1665,10 @@ def main():
     p.add_argument("--params", default="{}", help='any other setting as JSON, e.g. {"brightness":110,"sky":130}')
     p.add_argument("--version", action="version", version=VERSION)
     a = p.parse_args()
+    if a.list_papers:
+        for k, v in PAPERS.items():
+            print(f"{k:29s}{v['label']}")
+        return
     siril = Siril()
     try:
         P = json.loads(a.params)
@@ -1278,7 +1676,7 @@ def main():
         bad = [k for k in P if k not in DEFAULTS]
         if bad:
             raise ValueError(f"Unknown setting '{bad[0]}'. Available: " + ", ".join(DEFAULTS))
-        if a.auto or a.test_sheet or (siril.api is not None and siril.api.is_headless()):
+        if a.auto or a.test_sheet or a.ranges or (siril.api is not None and siril.api.is_headless()):
             run_headless(a, siril, P)
         else:
             run_gui(siril, a.image, P)

@@ -16,6 +16,36 @@ Raising the black point makes the sky grey. This script applies a curve instead:
 
 The reasoning, the sources and the assumptions are in [docs/RESEARCH.md](docs/RESEARCH.md).
 
+## Will it fit on the paper?
+
+**Photo and paper range** shows where your photo falls inside what the file and the paper can hold.
+
+![Tones and colours of the photo inside the range of the paper](docs/ranges.png)
+
+- **Tones.** How much of the photo lies at each lightness: on the monitor, printed as it is, printed after preparation. The orange bar is the range of the paper: it starts from the paper's own black. Whatever sits against the dashed line is lost.
+- **Colours.** All the colours of the photo seen from above. The blue line is the colour space of the file, the orange line is the paper. **White cells are colours the paper cannot hold.**
+- **One hue, from dark to light.** Click a hue in the circle to cut through it. This view shows what the one from above hides: on paper, dark colours are the first to go.
+
+Change the paper and the charts follow. Point at them to read the values. They need no other program: `--ranges` saves them as a PNG.
+
+## Papers
+
+If you do not know the paper, leave **General photo paper**: it promises a little less than the common photo papers, so it is a safe start on any of them. It is not meant for cotton or plain paper.
+
+| Group | Papers |
+|---|---|
+| Any brand, by type | Photo paper: glossy, semi-gloss, matte, metallic. Inkjet: glossy or baryta, matte or cotton. Plain paper |
+| Fujifilm | Crystal Archive DP II glossy, silk, matte. Maxima, Pearl, Fujiflex, Velvet |
+| Kodak | Endura Premier |
+| Epson | Traditional Photo (Exhibition Fiber), Metallic Photo, Hot Press |
+| Hahnemühle | Photo Rag, Photo Rag Baryta, FineArt Baryta, Photo Rag Metallic |
+| Canson Infinity | Baryta Prestige II, Rag Photographique |
+| Ilford | Galerie Smooth Pearl |
+| Red River | UltraPro Gloss, UltraPro Luster, Polar Matte |
+| Moab | Lasal Exhibition Luster, Juniper Baryta Rag, Slickrock Metallic Pearl, Entrada Rag |
+
+Black and colour range come from public ICC profiles of makers and labs, listed in [docs/RESEARCH.md](docs/RESEARCH.md). The printer matters too, so **the ICC profile of your own lab or printer is always better**: load it under **Advanced** and it replaces these values, charts included. Canon papers are missing because no usable public profile was found: they come with the printer driver, and that file can be loaded.
+
 ## Run it
 
 **On its own** (Python 3.10+, no Siril needed):
@@ -47,6 +77,7 @@ Input: TIFF (8, 16, 32 bit), PNG (8, 16 bit), FITS or JPEG. Use the highest qual
 
 | Control | Effect |
 |---|---|
+| Paper | Kind or brand of paper: sets its black and the colours it can hold |
 | Brightness | Overall brightness of the print |
 | Shadow lift | How much of the computed correction is applied. 0 keeps the tones of the monitor |
 | Sky darkness | Up to 100 it holds the sky down while the nebula comes up. Above 100 it pulls the sky towards black |
@@ -81,6 +112,7 @@ A 20 x 30 cm sheet with real-size strips of your photo, five brightness values a
 ```bash
 python Astro_Print.py photo.tif --auto --paper matte --light museum --size 30x45 --output prints
 python Astro_Print.py photo.tif --test-sheet --paper luster
+python Astro_Print.py photo.tif --ranges --paper kodak-endura
 python Astro_Print.py photo.tif --auto --params '{"sky": 150, "brightness": 110}'
 ```
 
@@ -90,7 +122,8 @@ In a Siril `.ssf` script, after loading the photo: `pyscript Astro_Print.py --au
 |---|---|
 | `--auto` | Save the file without opening the window |
 | `--output FOLDER` | Where to save. Default: next to the photo |
-| `--paper` | `glossy`, `luster` (default), `metallic`, `baryta`, `matte` |
+| `--paper` | `general` (default), `glossy`, `luster`, `photo-matte`, `metallic`, `baryta`, `matte`, `plain`, or a brand such as `fuji-dp2-glossy` |
+| `--list-papers` | List all the papers |
 | `--light` | `museum` 50 lux, `home` 150 lux (default), `bright` 300 lux, `iso` 500 lux |
 | `--size` | `30x45`, `A3`, or `45` for the long side, in cm. Default: the largest common size with 300 real pixels per inch |
 | `--fit` | `keep` the shape of the photo (default), add a `border`, or `crop` |
@@ -98,6 +131,7 @@ In a Siril `.ssf` script, after loading the photo: `pyscript Astro_Print.py --au
 | `--space` | `srgb` (default) or `adobe` |
 | `--profile FILE` | ICC profile of the printer and paper |
 | `--jpeg`, `--no-tiff` | Also save a JPEG, or only the JPEG |
+| `--ranges` | Save the charts of tones and colours as a PNG, instead of the final file |
 | `--test-sheet`, `--test-size`, `--crop X Y` | Save a test sheet, its paper size, and the part of the photo to show |
 | `--params JSON` | Any other setting |
 
@@ -120,12 +154,14 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-`tests/test_print_engine.py` checks the numbers on synthetic skies: star light is preserved, no dark rings, no seams, tone curves for every paper and light, file formats, colour profiles. `tests/test_print_ui.py` drives the real window off screen, without Siril.
+`tests/test_print_engine.py` checks the numbers on synthetic skies: star light is preserved, no dark rings, no seams, tone curves for every paper and light, file formats, colour profiles, papers and charts. `tests/test_print_ui.py` drives the real window off screen, without Siril.
 
 ## Limitations
 
 - The preview shows how black and contrast change relative to the white of the paper. It cannot show how bright the print will be in your room, nor the surface of the paper. Only the test sheet can.
-- The built-in papers are typical values. An ICC profile, or the Dmax from a data sheet, is more precise.
-- Without an ICC profile the script does not know which colours the paper cannot hold.
+- The built-in papers are typical values, some from a single profile. The ICC profile of your lab is more precise.
+- Without an ICC profile the script shows the colours the paper cannot hold, but leaves them in the file: the lab will clip them.
+- Matte photo paper measures as black as glossy, because the instrument leaves out the light reflected by the surface. In a room it looks less black.
+- Plain paper uses a printing-press standard for uncoated paper. Your printer will differ.
 - Coloured speckle is reduced, but this is not a noise reduction tool: finish the photo first.
 - It has been checked with simulations and measurements on files. The defaults have not been compared with measured prints.

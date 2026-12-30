@@ -15,7 +15,7 @@ What was read before writing the script, what each source contributed, and what 
 | Inkjet luster / matte | L\* 3 to 4 / L\* 15 to 18 | [E] Luminous Landscape [5] |
 | Inkjet matte | density 1.6 to 1.8. No separation below RGB 8 | [E] [4], Luminous Landscape [6] |
 
-**In the script:** Dmax 2.25 glossy, 2.2 luster, 2.3 metallic, 2.4 baryta, 1.65 matte, and a first visible step of 8 for matte. These are rounded values inside the ranges above **[A]**. The density of 1.65 gives L\* 16.7, inside the range measured for matte papers. Dmax can be edited, and an ICC profile replaces it with the black of the real paper.
+**In the script:** the black of each paper is measured on ICC profiles, see [section 7](#7-papers-brands-and-colour-range). The first visible step of 8 for matte papers comes from the table above. Extending it to plain paper is an assumption **[A]**. Dmax can be edited, and an ICC profile replaces it with the black of the real paper.
 
 The reflections of the room are added to the paper black: 0.75% of white, the viewing flare of the ICC reference environment **[R]** [1]. Ordinary picture glass adds another 1% **[A]**.
 
@@ -76,9 +76,41 @@ The most common cause of dark prints is a monitor that is too bright. The usual 
 - Relative colorimetric with black point compensation is the usual choice for photographs, and out-of-gamut colours should be handled before printing **[E]** [22].
 - No source with data on H-alpha red in print was found.
 
-**In the script:** with an ICC profile, each colour is sent to the paper and back, and only the ones that do not survive are desaturated, with a soft transition and constant luminance. Without a profile, nothing is guessed.
+**In the script:** with an ICC profile, each colour is sent to the paper and back, and only the ones that do not survive are desaturated, with a soft transition and constant luminance. Without a profile the colours are left alone: the typical range of the paper is only used to show them and to simulate the print.
 
 8-bit files with smooth skies can show bands. Dithering hides them **[E]** darktable [23]. The script writes 16-bit TIFFs and dithers the JPEGs.
+
+## 7. Papers, brands and colour range
+
+There is no public table that compares the blacks and the colours of papers of different brands. ICC profiles contain that information, and many makers and labs publish theirs. So they were measured **[R]**:
+
+- **Black:** the darkest value the profile gives, relative to the white of the paper.
+- **Colours:** for 13 lightness levels and 24 hues, colours more and more vivid are sent to the paper and back until they no longer return within 2.5 units.
+
+| Paper | Dmax | Profiles |
+|---|---|---|
+| Fujifilm DP II glossy, matte | 2.15, 2.15 | WhiteWall [24], Saal Digital [25] |
+| Fujifilm DP II silk, Pearl, Fujiflex, Velvet | 2.09, 2.04, 2.16, 1.33 | WhiteWall [24] |
+| Fujifilm Maxima matte | 2.31 | Spectrum [26] |
+| Kodak Endura Premier | 2.22 | Kodak, for three lab printers [27] |
+| Epson Traditional Photo / Exhibition Fiber | 2.44 | WhiteWall [24], Epson P600 [28] |
+| Epson Metallic Photo, Hot Press | 2.43, 1.63 | Epson P600 [28] |
+| Hahnemühle Photo Rag, Photo Rag Baryta, FineArt Baryta, Photo Rag Metallic | 1.70, 2.43, 2.49, 2.24 | WhiteWall [24] |
+| Canson Baryta Prestige II, Rag Photographique II | 2.60, 1.46 | WhiteWall [24] |
+| Ilford Galerie Smooth Pearl | 1.99 | Spectrum [26] |
+| Red River UltraPro Gloss, UltraPro Luster, Polar Matte | 2.35, 2.35, 1.58 | Red River, Epson P900 [29] |
+| Moab Lasal Exhibition Luster, Juniper Baryta, Slickrock Metallic Pearl, Entrada Rag | 2.40, 2.39, 2.43, 1.58 | Moab, Epson P800 [30] |
+| Plain paper | 1.15 | FOGRA52, offset printing on uncoated paper [31] |
+
+The papers "by type" are medians of the ones above and of a few more lab profiles, rounded to 0.05. **General photo paper** takes the lower end: density 2.1 and, for each colour, the lower quarter of the five photo paper types **[A]**.
+
+- The two profiles of DP II glossy give 2.06 and 2.25: the same paper changes with the lab. The bulletin of Fujifilm [2] asks for 2.15 to 2.35.
+- Matte photo paper measures as black as glossy. Instruments leave out the light reflected by the surface, the eye does not.
+- Plain paper in an inkjet printer: patents give densities of about 1.15 to 1.45 **[E]**. The low end was chosen **[A]**.
+- **Left out:** the Moab profiles for the Canon PRO-300, which give density 2.8 to a cotton paper, and the profiles of PrintFab, which are scaled to a perfect black. Canon does not publish profiles outside its drivers.
+- The profiles belong to their makers and are not in this repository. Only the measured values are. `tools/measure_papers.py` rebuilds them from the files.
+
+The charts use CIELAB relative to the white of the paper. In the view from above, a cell counts as outside when the paper cannot hold more than half of its pixels. Colours within 5 units of the paper black are not counted, because they are too dark to be told apart **[A]**.
 
 ## What is missing
 
@@ -110,3 +142,11 @@ The most common cause of dark prints is a monitor that is too bright. The usual 
 21. Bakker, [Unsharp Mask: the parameters in practice](https://geraldbakker.nl/psnumbers/sharpen-2.html)
 22. DPReview, [Tips for printing out of gamut colours](https://www.dpreview.com/forums/threads/tips-for-printing-out-of-gamut-colours.4742072/)
 23. darktable manual, [Dither or posterize](https://docs.darktable.org/usermanual/development/en/module-reference/processing-modules/dither-or-posterize/)
+24. WhiteWall, [ICC profiles](https://service.whitewall.com/hc/en-us/articles/213813645-Does-WhiteWall-offer-ICC-color-profiles)
+25. Saal Digital, [Soft proof and ICC profiles](https://www.saal-digital.com/service/professional-zone/softproof-and-icc-profile/)
+26. Spectrum, [Colour and ICC profiles](https://spectrumphoto.co.uk/?p=256)
+27. Kodak Professional, [colour profiles](https://www.kodakprofessional.com/pl/taxonomy/term/73)
+28. Epson, [ICC profiles for the SureColor P600](https://epson.com/Support/wa00778)
+29. Red River Paper, [profiles for the Epson P900](https://www.redrivercatalog.com/profiles/epson-surecolor-p900-color-icc-printer-profiles.html)
+30. Moab, [ICC profiles](https://moabpaper.com/icc-profiles-downloads/)
+31. ICC registry, [PSO Uncoated v3 (FOGRA52)](https://registry.color.org/profile-registry/PSOuncoated_v3_FOGRA52)
