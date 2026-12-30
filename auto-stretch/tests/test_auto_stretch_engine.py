@@ -124,6 +124,17 @@ def test_white_balance_without_recognising_the_sky():
     assert e.wb == pytest.approx([1 / .5, 1, 1 / .7], rel=.15) and any("estimated" in m for _, m in messages)
 
 
+def test_faint_stars_do_not_decide_the_colours(monkeypatch):
+    """With some lenses faint stars lose a fifth of their blue. They are the most numerous, but the balance must come from the bright ones."""
+    e, _ = analyse(synthetic(83, 0), "read")
+    peak = np.sort(10 ** np.random.default_rng(1).uniform(-3, 0, 2000))[::-1]
+    light = np.stack([.5 * peak, peak, .7 * peak * np.where(peak < .08, .8, 1), peak], 1)
+    e.st, e.pairs = np.zeros((2000, 3)), None
+    monkeypatch.setattr(e, "photometry", lambda xy, size=4: light[:len(xy)])
+    e.balance()
+    assert e.wb == pytest.approx([1 / .5, 1, 1 / .7], rel=.01)
+
+
 def test_colours_can_be_kept():
     assert (analyse(synthetic(83, 0), "read", "sky", "balance", colour="keep")[0].wb == 1).all()
 

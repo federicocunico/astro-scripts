@@ -63,7 +63,7 @@ from scipy import ndimage as ndi
 from scipy.interpolate import BSpline
 from scipy.spatial import cKDTree
 
-VERSION = "1.2"
+VERSION = "1.3"
 LUM = np.array([.3, .4, .3], np.float32)
 SUN = .65                                   # B-V of a star like the Sun: it is white in the finished picture
 SLOPES = (.27, -.30)                        # how R/G and B/G of a camera change with B-V, used when there are few stars
@@ -932,9 +932,9 @@ class Engine:
             if q.sum() < 25:
                 self.warn("too few stars to balance the colours: they are left as they are. Use Temperature and Tint.")
                 return
-            v = np.median(np.log(F[q][:, (0, 2)] / F[q][:, 1:2]), 0)
-            rg = [math.exp(v[k] + SLOPES[k] * (SUN - .5)) for k in (0, 1)]                  # the average star is a little bluer than the Sun
-            how = f"estimated from the average colour of {q.sum()} stars, it can be wrong by 5-10%"
+            q &= F[:, 3] >= min(.12 * self.full, np.sort(F[q, 3])[-min(60, q.sum())])          # faint stars lose part of their blue with some lenses: only the bright ones, at least 60
+            rg = np.exp(np.median(np.log(F[q][:, (0, 2)] / F[q][:, 1:2]), 0))                # the typical bright star has the colour of the Sun
+            how = f"estimated from the typical colour of {q.sum()} bright stars, it can be wrong by 10% in red and 20% in blue"
         self.wb = np.array([1 / rg[0], 1, 1 / rg[1]], np.float32)
         self.note(f"White balance: red x{self.wb[0]:.2f}, blue x{self.wb[2]:.2f}, {how}")
 

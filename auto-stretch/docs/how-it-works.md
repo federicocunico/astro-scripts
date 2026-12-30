@@ -14,7 +14,7 @@ The frames of a stack never overlap exactly, so along the sides fewer of them ad
 
 The colour of about 29,000 catalogue stars is known as a B-V index. For the stars that are recognised, isolated and far from saturation, the script measures the ratios red/green and blue/green, fits them against B-V, and reads the fit at B-V = 0.65, the colour of the Sun. A star like the Sun becomes white.
 
-With 6 to 24 stars, the slope of the fit is fixed and only its level is measured. If the sky was not recognised, the typical star is assumed to have B-V = 0.5.
+With 6 to 24 stars, the slope of the fit is fixed and only its level is measured. If the sky was not recognised, the typical bright star is taken as white. Only stars between 12% and 50% of the saturated height count, or the 60 brightest below it, because with some lenses faint stars lose part of their blue.
 
 ## 3. Is the flat missing
 

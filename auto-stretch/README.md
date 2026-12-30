@@ -122,7 +122,7 @@ Parameter names: `darkness`, `clouds`, `contrast`, `cores`, `colour`, `green`, `
 
 ## Limitations
 
-- **Recognising the sky is reliable for fields of 12 degrees or more**, which is up to about 110 mm with an APS-C camera. In a test on random positions it worked 11 times out of 12 at 12 degrees, 6 out of 12 at 8 degrees, and rarely below. It never gave a wrong position. When it fails, the colours are balanced on the average star instead, and the flat is not checked. On four real stacks that balance was off by up to 7% in red and 13% in blue, mostly too blue.
+- **Recognising the sky is reliable for fields of 12 degrees or more**, which is up to about 110 mm with an APS-C camera. In a test on random positions it worked 11 times out of 12 at 12 degrees, 6 out of 12 at 8 degrees, and rarely below. It never gave a wrong position. When it fails, the colours are balanced on the average star instead, and the flat is not checked. That balance is typically wrong by 3 to 6%, and sometimes by 10% in red and 20% in blue.
 - **A missing flat is noticed and compensated, but not cured.** The loss of light is estimated from the sky and the stars. On one lens whose flat is known, the estimate was within about 5% from the centre to the corners. Dust spots on the sensor are not corrected, and the corners stay noisier. Faint patches wider than about 2.5 degrees can also be what is left of the correction, so do not take them for nebulae.
 - Lens flares and reflections from lamps stay in the picture.
 - A landscape must be masked to black first. For wide skies with the Milky Way, [Milky Way](../milky-way/) gives more control.
@@ -135,7 +135,7 @@ See [docs/how-it-works.md](docs/how-it-works.md), which also lists the sources o
 
 ## How it was built, and where it can be biased
 
-Where the numbers inside the script come from, what they were compared with, and which choices could push every picture the same way. Measured on 30 December 2026 with version 1.2.
+Where the numbers inside the script come from, what they were compared with, and which choices could push every picture the same way. Measured on 30 December 2026 with versions 1.2 and 1.3.
 
 ### What it relies on
 
@@ -163,16 +163,21 @@ Every real stack used came from **one camera, a Fujifilm X-T5, with two lenses**
 | 1.0 | 1.15, 0.79 | 1.11, 0.91 |
 | 1.5, orange | 1.39, 0.57 | 1.26, 0.78 |
 
-**White balance when the sky is not recognised.** The same stacks were balanced with and without the recognition. The error leans towards **blue**:
+**White balance when the sky is not recognised**, tried on four stacks as if they were unknown and compared with the balance from single catalogue stars. This check found a bias in versions up to 1.2, corrected in 1.3:
 
-| Stack | Red | Blue |
-|---|---|---|
-| Milky Way, 60 s | -1% | +5% |
-| Milky Way, 40 s | -6% | +13% |
-| Orion | +1% | 0% |
-| Pleiades | -7% | +5% |
+| Stack | Whole picture, 1.2 (red, blue) | Whole picture, 1.3 | Pieces of it, 1.2 (typical error) | Pieces of it, 1.3 |
+|---|---|---|---|---|
+| Orion, 56 mm | +1%, 0% | +5%, -6% | 1%, 22% | 5%, 6% |
+| Pleiades, 56 mm | -7%, +5% | -4%, -2% | 4%, 19% | 3%, 6% |
+| Milky Way, 60 s, 16 mm | -1%, +5% | +6%, -5% | 3%, 5% | 3%, 5% |
+| Milky Way, 40 s, 16 mm | -6%, +13% | -3%, -1% | 3%, 7% | 5%, 3% |
 
-The script supposes that the typical star has B-V = 0.5. That is true of the stars in its catalogue, where blue ones are over-represented. Among all the Tycho-2 stars of the same field the middle value is 0.66 at magnitude 6.5 to 8, and 0.90 at 8 to 9.
+The pieces, 4 to 14 degrees wide, are closer to the fields where the recognition really fails. There the old balance was too **blue**, for two reasons:
+
+- It supposed a typical star of B-V = 0.5. That is true of the stars in the catalogue of the script, where blue ones are over-represented. Among all the Tycho-2 stars of the Milky Way field the middle value is 0.66 at magnitude 6.5 to 8.
+- In the 56 mm stacks, taken with the lens almost fully open, faint stars show up to 20% less blue than bright ones, and they are the most numerous. The cause is not known. It does not happen at 16 mm.
+
+Version 1.3 uses only bright stars that are not saturated, and takes the typical one as white. The limit was chosen on these same stacks. Choosing it on three and trying it on the fourth, the typical error was 3% in red and 6% in blue, and nine times out of ten within 9% and 20%.
 
 **Colour of the Milky Way: Gaia against Pioneer.** Light of the band minus the sky on its sides, as the camera would see it:
 
@@ -203,8 +208,8 @@ The two agree on how the colour changes along the band (correlation 0.99), but *
 | Choice | If it is wrong | How to notice |
 |---|---|---|
 | White is a star with B-V = 0.65, the Sun | Everything a little warm or cold. Other programs may use an average spiral galaxy instead | Compare with a photometric calibration set to the same white reference |
-| Typical star of B-V = 0.5 when the sky is not recognised | Too blue, up to 13% | Give a wider crop, or use **Temperature** |
-| Sensor response `SLOPES`, measured on one X-T5 | Used with fewer than 25 stars, without recognition, and to translate Gaia into camera colours | Fit the slopes on another camera and compare |
+| The typical bright star is white, when the sky is not recognised | Too cold among reddened stars, too warm in a group of young blue ones | Give a wider crop, or use **Temperature** |
+| Sensor response `SLOPES`, measured on one X-T5 | Used with fewer than 25 stars, and to translate Gaia into camera colours | Fit the slopes on another camera and compare |
 | One balance for the whole picture | A field that reaches down to the horizon stays redder near it | Compare stars at the top and at the bottom |
 | Below the Milky Way, the sky is continued from its sides | Clouds of false colour, now corrected with `BAND` | They change when the frame is turned or moved |
 | Nothing in the sky is green | Oxygen nebulae and comets lose their colour, and **a wrong green balance is hidden** instead of showing | Set **Green removal** to 0 and look at the grey areas |
