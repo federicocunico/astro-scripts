@@ -13,3 +13,7 @@ A growing collection of small tools for astrophotography. Each script lives in i
 3. Restart Siril. The script appears in the **Scripts** menu.
 
 See the README in each folder for details.
+
+## License
+
+[MIT](LICENSE)
