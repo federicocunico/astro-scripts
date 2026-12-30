@@ -18,6 +18,8 @@ Add a row to the table in the main [README](README.md) ✔. Everything is in Eng
 
 `make my-script` works by itself, because the `Makefile` finds the script from its folder ✔.
 
+`make build` turns it into a program too. Add its packages to `pyproject.toml` ✔ and run `uv lock`. If a package loads its parts only when used, add it to `LOADS_LATER` in `tools/build.py`. For a full check of the program, add its example to `tests/test_programs.py`.
+
 ## Standalone and Siril
 
 1. **Start with the package list** ✔, so that `uv run My_Script.py` works without installing anything:
@@ -63,8 +65,7 @@ Starting values are computed from the image, not taken from presets. Sliders cha
 - If a test fails, look for the fault in the script first.
 
 ```bash
-pip install -r milky-way/requirements-dev.txt -r astro-print/requirements-dev.txt
-pytest
+uv run --group test pytest
 ```
 
 Then run it once inside Siril, because the Python that comes with Siril is a different one:

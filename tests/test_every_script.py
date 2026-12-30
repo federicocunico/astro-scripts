@@ -49,6 +49,12 @@ class TestRules:
         """The header lets `uv run Script.py` install everything by itself."""
         assert re.match(r"# /// script\n# requires-python = .+\n# dependencies = \[.+\]\n# ///\n", script.read_text())
 
+    def test_packages_are_in_the_project_file(self, script):
+        """`make build` installs the packages from pyproject.toml."""
+        names = lambda text: set(re.findall(r'"([\w.-]+)', text))
+        project = re.search(r"^dependencies = \[(.*?)\]", (ROOT / "pyproject.toml").read_text(), re.M | re.S)[1]
+        assert names(re.search(r"^# dependencies = \[(.*)\]", script.read_text(), re.M)[1]) <= names(project)
+
     def test_command_line_without_siril(self, script):
         r = run(script, "--version")
         assert r.returncode == 0 and re.match(r"\d+\.\d+", r.stdout), r.stderr

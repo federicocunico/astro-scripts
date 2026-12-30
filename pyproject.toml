@@ -1,0 +1,19 @@
+# Used to build the standalone programs and to run the tests. The scripts do not need it:
+# each one lists its own packages at the top, so `uv run Script.py` works from any folder.
+[project]
+name = "astro-scripts"
+version = "1.0"
+description = "Small tools for astrophotography, on their own or inside Siril"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+# every package the scripts need: a test compares this list with theirs
+dependencies = ["numpy", "scipy", "PyQt6", "pillow", "tifffile", "imagecodecs"]
+
+[dependency-groups]
+build = ["pyinstaller>=6.16"]
+test = ["pytest"]
+
+[tool.uv]
+package = false
+default-groups = []

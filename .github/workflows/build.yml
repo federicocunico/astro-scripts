@@ -1,0 +1,32 @@
+# Builds the Windows programs on a Windows computer of GitHub. Started by `make build-windows`, or by hand from the Actions page.
+name: Windows programs
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.12"
+      SCREENSHOTS: build/screenshots
+    steps:
+      - uses: actions/checkout@v7
+      - run: pip install uv
+      - name: Build
+        run: uv run --locked --group build tools/build.py
+      - name: Try them
+        run: uv run --locked --group build --group test pytest -v tests/test_programs.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: build/windows/*.exe
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots
+          path: build/screenshots
+          retention-days: 7
