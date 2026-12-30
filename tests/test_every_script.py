@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = sorted(p for p in ROOT.glob("*/[A-Z]*.py"))
+SCRIPTS = sorted(p for p in ROOT.glob("*/*.py") if p.name[0].isupper())
 
 # Runs a script as if Siril were not installed, opens its window off screen and closes it
 OPEN_WINDOW = """

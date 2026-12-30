@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SYSTEM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
-SCRIPTS = {p.parent.name: p for p in sorted(ROOT.glob("*/[A-Z]*.py"))}
+SCRIPTS = {p.parent.name: p for p in sorted(ROOT.glob("*/*.py")) if p.name[0].isupper()}      # Windows ignores case in patterns
 LOADS_LATER = {"imagecodecs"}           # packages that import their parts only when used: PyInstaller has to be told
 
 
