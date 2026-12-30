@@ -1,0 +1,6 @@
+# Processes the example data without opening the window.
+# In Siril: set this folder as the working directory (or cd to it), then run this script.
+requires 1.4.0
+load starless_milkyway.fit
+pyscript ../Milky_Way.py --auto --tiff output
+save output/result
