@@ -4,7 +4,24 @@ A growing collection of small tools for astrophotography. Each script lives in i
 
 | Script | What it does | Runs in |
 |---|---|---|
-| [Milky Way](milky-way/) | Turns a linear starless stack into a finished night sky: black background, colourful star clouds, dark dust lanes | Siril 1.4+ (window or command line), or plain Python |
+| [Milky Way](milky-way/) | Turns a linear starless stack into a finished night sky: black background, colourful star clouds, dark dust lanes | Siril 1.4+ or on its own |
+| [Astro Print](astro-print/) | Prepares a finished astrophoto for photographic paper: size, shadows, sharpening, and a test sheet | Siril 1.4+ or on its own |
+
+Every script has a window and a command line, and works with or without Siril.
+
+## Using a script on its own
+
+With Python 3.10 or later, install the packages listed in the README of the script, then:
+
+```bash
+python Astro_Print.py photo.tif
+```
+
+With [uv](https://docs.astral.sh/uv/) the packages are installed automatically:
+
+```bash
+uv run Astro_Print.py photo.tif
+```
 
 ## Using a script in Siril
 
@@ -13,6 +30,10 @@ A growing collection of small tools for astrophotography. Each script lives in i
 3. Restart Siril. The script appears in the **Scripts** menu.
 
 See the README in each folder for details.
+
+## Adding a script
+
+The rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

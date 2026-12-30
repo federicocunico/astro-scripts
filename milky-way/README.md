@@ -15,7 +15,15 @@ In wide-field images, ordinary background extraction often treats the broad glow
 - Siril 1.4 or later. It installs the Python packages the script needs (`numpy`, `scipy`, `PyQt6`).
 - StarNet, or any other tool that separates the stars, to create the starless image.
 
-The script also runs without Siril, on any Python 3.10+ with those three packages.
+The script also runs on its own, without Siril, on any Python 3.10+ with those three packages:
+
+```bash
+pip install numpy scipy PyQt6
+python Milky_Way.py starless_NAME.fit      # opens the window
+uv run Milky_Way.py starless_NAME.fit      # the same, with uv, without installing anything first
+```
+
+Without Siril, save the result with **Export 16-bit TIFFs**.
 
 ## Installation
 
@@ -85,7 +93,8 @@ Without Siril:
 
 ```bash
 pip install numpy scipy PyQt6
-python Milky_Way.py --auto --starless examples/starless_milkyway.fit --tiff examples/output
+python Milky_Way.py examples/starless_milkyway.fit                                # window
+python Milky_Way.py examples/starless_milkyway.fit --auto --tiff examples/output   # no window
 ```
 
 ## Command line
@@ -99,7 +108,7 @@ pyscript Milky_Way.py --auto --tiff output
 | Option | Meaning |
 |---|---|
 | `--auto` | Run everything without opening the window |
-| `--starless FILE` | Starless image. Default: the image open in Siril |
+| `FILE` or `--starless FILE` | Starless image. Default: the image open in Siril |
 | `--stars FILE` | Starmask. Default: the one with the matching name |
 | `--reference FILE` | Stack from before background extraction |
 | `--tiff FOLDER` | Write the three TIFF files here |

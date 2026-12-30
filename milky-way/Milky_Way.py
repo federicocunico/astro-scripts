@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["numpy", "scipy", "PyQt6"]
+# ///
 """
 Milky Way - from a linear starless image to a finished night sky (Python script for Siril 1.4+)
 
@@ -18,9 +22,15 @@ HOW TO USE IT
 WITHOUT A WINDOW (from an .ssf script, after "load starless_..."):
   pyscript Milky_Way.py --auto --stars starmask.fit --reference stack.fit --tiff folder
 
+WITHOUT SIRIL (Python 3.10+):
+  python Milky_Way.py starless.fit                        opens the window
+  python Milky_Way.py starless.fit --auto --tiff folder   no window
+  uv run Milky_Way.py starless.fit                        installs what it needs by itself
+
 Requires numpy, scipy, PyQt6. No data is sent over the network.
 """
 import argparse
+import importlib.util
 import json
 import math
 import os
@@ -35,13 +45,17 @@ try:
     s.ensure_installed("numpy", "scipy", "PyQt6")
 except ImportError:
     s = None
+missing = [p for p in ("numpy", "scipy", "PyQt6") if importlib.util.find_spec(p) is None]
+if missing:
+    sys.exit("Missing packages: " + ", ".join(missing) + f"\nInstall them with:\n  {os.path.basename(sys.executable)} -m pip install " + " ".join(missing)
+             + "\nor let uv do it:\n  uv run " + os.path.basename(__file__))
 
 import numpy as np
 from scipy import ndimage as ndi
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
 
-VERSION = "1.0"
+VERSION = "1.1"
 LUM = np.array([.3, .5, .2], np.float32)
 # median colours measured on a calibrated stack: white reference for uncalibrated images
 STAR_COLOUR = np.array([1.22, 1.0, 1.05])     # well exposed stars: faint ones are biased by noise
@@ -1035,6 +1049,7 @@ def run_gui(siril, starless=None, stars=None, reference=None, on_ready=None):
 
 def main():
     p = argparse.ArgumentParser(description="Milky Way: from a linear starless image to a finished night sky")
+    p.add_argument("image", nargs="?", help="same as --starless")
     p.add_argument("--auto", action="store_true", help="run everything without a window")
     p.add_argument("--starless", help="linear starless FITS (default: the image open in Siril)")
     p.add_argument("--stars", help="starmask FITS")
@@ -1043,7 +1058,9 @@ def main():
     p.add_argument("--no-stars", action="store_true", help="do not add the stars")
     p.add_argument("--band", type=float, nargs=5, metavar=("X0", "Y0", "X1", "Y1", "HALF_WIDTH"), help="manual band, as fractions of the image (0-1, from the top left)")
     p.add_argument("--params", default="{}", help='fine tuning as JSON, e.g. {"brightness":120,"blackness":110}')
+    p.add_argument("--version", action="version", version=VERSION)
     a = p.parse_args()
+    a.starless = a.starless or a.image
     siril = Siril()
     if a.auto or (siril.api is not None and siril.api.is_headless()):
         try:
