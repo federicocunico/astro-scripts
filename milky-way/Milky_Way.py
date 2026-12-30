@@ -8,13 +8,14 @@ Milky Way - from a linear starless image to a finished night sky (Python script 
 WHAT IT DOES
   1. finds the Milky Way and measures the sky gradient ONLY outside it, so the
      background turns black without erasing the clouds;
-  2. fills the dark pits left behind by star removal;
-  3. stretches with colour and local contrast on star clouds and dust;
-  4. stretches the stars (starmask) separately and screens them back in.
+  2. balances the colours on the stars and removes false colours from the band;
+  3. fills the dark pits left behind by star removal;
+  4. stretches with colour and local contrast on star clouds and dust;
+  5. stretches the stars (starmask) separately and screens them back in.
   Starting values are computed from the image; the sliders are for fine tuning.
 
 HOW TO USE IT
-  Linear stack (with flats, WITHOUT background extraction) -> colour calibration
+  Linear stack (with flats, WITHOUT background extraction)
   -> StarNet -> open the starless image in Siril -> Scripts > Milky_Way.
   If background extraction was already applied, also provide the stack from before
   it: it is needed to recover the glow that was removed.
@@ -55,13 +56,14 @@ from scipy import ndimage as ndi
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
 
-VERSION = "1.1"
+VERSION = "1.2"
 LUM = np.array([.3, .5, .2], np.float32)
-# median colours measured on a calibrated stack: white reference for uncalibrated images
-STAR_COLOUR = np.array([1.22, 1.0, 1.05])     # well exposed stars: faint ones are biased by noise
-BAND_COLOUR = np.array([1.30, 1.0, 0.80])
+# colours when a star like the Sun is white
+STAR_COLOUR = np.array([1.02, 1.0, 1.04])     # typical well exposed star of a Milky Way field, from stacks balanced on single catalogue stars
+BAND_COLOUR = np.array([1.18, 1.0, 0.83])     # all the stars of the Milky Way together, mean along the band: Gaia DR3 flux maps, band minus the sky on its sides
+BAND_RANGE = np.array([[1.07, 1.0, 0.71], [1.34, 1.0, 0.93]])      # and its extremes, away from the centre of the Galaxy and next to it
 
-DEFAULTS = dict(brightness=100, contrast=100, blackness=100, colour=100, temperature=0, tint=0,
+DEFAULTS = dict(brightness=100, contrast=100, blackness=100, colour=100, green=100, temperature=0, tint=0,
                 star_brightness=100, faint_stars=100)
 
 
@@ -327,7 +329,7 @@ class Engine:
         self.density = blur((near > np.percentile(near[self.valid], 70)).astype(np.float32), 6)
         if q.sum() > 200:
             col = np.median(peak[q] / peak[q][:, 1:2], 0)
-            if (np.abs(np.log(col / STAR_COLOUR)) > math.log(1.3)).any():
+            if (np.abs(np.log(col / STAR_COLOUR)) > math.log(1.1)).any():
                 self.wb = STAR_COLOUR / col
                 self.wb /= self.wb[1]
                 self.log("Automatic white balance from the stars: R x%.2f  B x%.2f" % (self.wb[0], self.wb[2]))
@@ -413,6 +415,7 @@ class Engine:
         self.score = score
         self.band = dict(p=ends, half=.2)
         self._auto_width()
+        self.found = [list(e) for e in ends]
         msg = "Milky Way found: tilt %.0f°, half width %.0f%% of the image, confidence %.0f%%" % (
             math.degrees(math.atan2(ends[1][0] * w - ends[0][0] * w, ends[1][1] * h - ends[0][1] * h)), 100 * self.band["half"], 100 * score)
         self.log(msg)
@@ -454,7 +457,7 @@ class Engine:
         return m
 
     # ---- step 3: sky gradient, measured only outside the Milky Way
-    def fit_sky(self, quick=False):
+    def fit_sky(self, quick=False, colours=True):
         h, w = self.h, self.w
         yy, xx = np.mgrid[0:h, 0:w]
         X, Y = (2 * xx / w - 1).astype(np.float32), (2 * yy / h - 1).astype(np.float32)
@@ -498,6 +501,8 @@ class Engine:
             known = pad((q & (wgt > .35)).astype(np.float32)) > .99
             return poly + blur(enlarge(fill_membrane(pad(r), known), (h, w), 1 / f), 6)
         G = per_channel(one)
+        if colours and not quick and (self.sure or self.band["p"] != self.found):
+            G += self.false_colours(self.base - G)
         self.sky_small = self.base - G
         self.corr = self.lost * self.wb.astype(np.float32) - G
         self.view = None
@@ -508,8 +513,32 @@ class Engine:
             self.log("Gradient removed. Residual background %.1f%% of the Milky Way signal" % (100 * mad(blur(self.sky_small @ LUM, 10)[area & ~bright]) / self.scale))
         return self.sky_small
 
+    def false_colours(self, n):
+        """Under the band the gradient is a guess made colour by colour, and its error looks like a cloud of false colour.
+        From afar the Milky Way has the colour of its stars: what departs from it over several degrees is not real."""
+        d, half = np.abs(self.distance(self.h, self.w)), self.band["half"]
+        ok, lum = self.valid & self._above(), n @ LUM
+        q = ok & (d < half)
+        q &= lum > np.percentile(lum[q], 50)
+        k = np.median(n[q], 0)
+        k = (np.clip(k / max(k[1], 1e-12), *BAND_RANGE) + BAND_COLOUR) / 2       # what is measured carries the same error: half way to the mean
+        wide, floor = .2 * half * self.w, .08 * np.percentile(lum[ok & (d < .7 * half)], 80)
+        off = np.zeros_like(n)
+        for c in (0, 2):
+            e = n[..., c] - k[c] * n[..., 1]
+            rest, q = e, self.valid
+            for _ in range(5):                    # glowing hydrogen really has another colour: left out
+                s = masked_blur(e, q, wide)[0]
+                s = s + masked_blur(e - s, q, wide)[0]
+                rest = e - s
+                q = self.valid & (np.abs(rest) < max(2.5 * mad(rest[q]), floor))
+            off[..., c] = s
+        t = np.clip((1.36 - d / half) / .5, 0, 1)
+        self.log("False colours removed from the Milky Way: over several degrees it has the colour of its stars")
+        return off * (t * t * (3 - 2 * t))[..., None].astype(np.float32)
+
     def balance(self):
-        """Without a starmask, an uncalibrated image is balanced on the Milky Way itself."""
+        """Without a starmask, the image is balanced on the Milky Way itself."""
         if self.stars is not None:
             return
         lum = self.sky_small @ LUM
@@ -517,18 +546,18 @@ class Engine:
         q &= (lum > np.percentile(lum[q], 60)) & (lum < np.percentile(lum[q], 95))
         col = np.median(self.sky_small[q], 0)
         col = col / max(col[1], 1e-12)
-        if col[0] < .95 or not .5 < col[2] < 1.25:
+        if (col < BAND_RANGE[0] / 1.1).any() or (col > BAND_RANGE[1] * 1.1).any():
             k = BAND_COLOUR / np.maximum(col, .05)
             self.wb = self.wb * k / k[1]
             self.base = self.base * (k / k[1]).astype(np.float32)
-            self.log("Colour not calibrated and no starmask: white balance estimated from the Milky Way (R x%.2f  B x%.2f)" % tuple(self.wb[[0, 2]]), "warn")
-            self.fit_sky()
+            self.log("The colours do not match those of the Milky Way and there is no starmask: white balance estimated from the Milky Way (R x%.2f  B x%.2f)" % tuple(self.wb[[0, 2]]), "warn")
+        self.fit_sky()
 
     def analyse(self):
         """The whole automatic part, in order."""
         self.load()
         self.find_band()
-        self.fit_sky()
+        self.fit_sky(colours=self.stars is not None)
         self.balance()
         return self
 
@@ -537,7 +566,7 @@ class Engine:
         """Linear sky (gradient removed) -> display. px = size of one pixel in full image pixels."""
         ref = self.W / 7752.
         t, g = P["temperature"] / 100., P["tint"] / 100.
-        F = F * np.array([.97 * (1 + .25 * t), 1.0 * (1 - .15 * g), 1.02 * (1 - .25 * t)], np.float32)
+        F = F * np.array([1 + .25 * t, 1 - .15 * g, 1 - .25 * t], np.float32)
         lum = F @ LUM
         x = lum / self.scale
         con = P["contrast"] / 100.
@@ -550,8 +579,8 @@ class Engine:
         y = np.maximum(y, -.02)
         y = np.where(y > .5, .5 + .2 * np.log1p(np.maximum(y - .5, 0) / .2), y)     # smooth shoulder: galaxies keep their shape
         r = np.maximum(F / np.maximum(lum, .22 * self.scale)[..., None], 0)
-        r = 1 + (r - 1) * np.clip(lum / (.45 * self.scale), 0, 1)[..., None] * (P["colour"] / 100.)
-        r = np.maximum(r, 0)
+        r = 1 + (r - 1) * np.clip(lum / (.45 * self.scale), 0, 1)[..., None] * (1.5 * P["colour"] / 100.)      # a sensor sees colours paler than they are
+        r = self.no_green(np.maximum(r, 0), P)
         r /= np.maximum(r @ LUM, 1e-6)[..., None]
         hi = np.clip((y - .7) / .4, 0, 1)[..., None] * .6
         r = r * (1 - hi) + hi
@@ -559,12 +588,18 @@ class Engine:
         o = k + (1 - k) * np.maximum(y, 0)[..., None] * r + np.minimum(y, 0)[..., None] * k * 8
         return np.clip(o, 0, 1).astype(np.float32)
 
+    @staticmethod
+    def no_green(r, P):
+        """Nothing in the Milky Way is green: green goes down to the mean of red and blue (the average neutral of Siril)."""
+        r[..., 1] -= P["green"] / 100. * np.maximum(r[..., 1] - (r[..., 0] + r[..., 2]) / 2, 0)
+        return r
+
     def tone_stars(self, S, P):
         a, top = .06 * self.star_ref, 7.3 * self.star_ref
         m = S.max(-1)
         y = (np.arcsinh(m / a) / math.asinh(top / a)) ** (1.2 * P["faint_stars"] / 100.) * (1.12 * P["star_brightness"] / 100.)
         y = np.minimum(y, 1)
-        r = S / np.maximum(m, 1e-9)[..., None]
+        r = self.no_green(S / np.maximum(m, 1e-9)[..., None], P)
         g = r.mean(-1, keepdims=True)
         r = np.clip(g + (r - g) * 1.35 * P["colour"] / 100., 0, None)
         r /= np.maximum(r.max(-1, keepdims=True), 1e-6)
@@ -870,7 +905,7 @@ def run_gui(siril, starless=None, stars=None, reference=None, on_ready=None):
             head("Fine tuning")
             for key, label, lo, hi, tip in (
                     ("brightness", "Milky Way brightness", 40, 180, ""), ("contrast", "Cloud and dust contrast", 0, 200, ""),
-                    ("blackness", "Sky blackness", 0, 200, "Higher = darker background"), ("colour", "Colour intensity", 0, 200, ""),
+                    ("blackness", "Sky blackness", 0, 200, "Higher = darker background"), ("colour", "Colour intensity", 0, 200, ""), ("green", "Green removal", 0, 100, "Green becomes the mean of red and blue"),
                     ("temperature", "Temperature (cool / warm)", -100, 100, ""), ("tint", "Tint (green / magenta)", -100, 100, ""),
                     ("star_brightness", "Star brightness", 0, 180, ""), ("faint_stars", "Faint star reduction", 60, 200, "Higher = fewer tiny stars, clearer clouds")):
                 self.add_slider(L, key, label, lo, hi, DEFAULTS[key], "", self.draw_later).setToolTip(tip)

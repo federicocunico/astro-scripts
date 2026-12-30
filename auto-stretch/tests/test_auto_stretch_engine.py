@@ -10,7 +10,13 @@ import tifffile
 import Auto_Stretch as st
 
 
-def synthetic(ra, de, field=40., W=1500, H=1000, colour=(.55, 1., .6), corner=1., sky=.004, seed=0, mirror=False, lens=None, level=0., dust=0.):
+def galactic(d):
+    """Galactic latitude and longitude of some directions, in degrees."""
+    north, zero = st.unit(np.array([192.8595]), np.array([27.1283]))[0], st.unit(np.array([266.405]), np.array([-28.936]))[0]
+    return np.degrees(np.arcsin(np.clip(d @ north, -1, 1))), np.degrees(np.arctan2(d @ np.cross(north, zero), d @ zero)) % 360
+
+
+def synthetic(ra, de, field=40., W=1500, H=1000, colour=(.55, 1., .6), corner=1., sky=.004, seed=0, mirror=False, lens=None, level=0., dust=0., band=0., haze=0.):
     """The real stars of the catalogue as a camera would see them: known pointing, colour response and light loss in the corners."""
     rng = np.random.default_rng(seed)
     ra0, de0, V, bv = st.catalogue()[:4]
@@ -27,6 +33,13 @@ def synthetic(ra, de, field=40., W=1500, H=1000, colour=(.55, 1., .6), corner=1.
     loss = 1 - (1 - corner) * r2 if lens is None else lens(np.sqrt(r2))
     cloud = dust * np.clip(np.sin(x / 90) * np.sin(y / 70 + x / 200), 0, 1)
     a = np.repeat(((sky * (1 + .2 * x / W) + cloud) * loss)[None], 3, 0) * np.array(colour)[:, None, None]
+    if band:                                            # the Milky Way with the colour of its stars, and a blue haze of the sky right on top of it
+        p = np.stack([x[::10, ::10].ravel(), y[::10, ::10].ravel()], 1)
+        lat, lon = galactic(st.Camera(W, H, f, R=R).look(p) @ R.T)
+        light = band * np.exp(-(lat / 6) ** 2)[:, None] * np.stack([np.interp(lon, np.arange(12) * 30, st.BAND[0], period=360), np.ones_like(lon), np.interp(lon, np.arange(12) * 30, st.BAND[1], period=360)], 1)
+        light[:, 2] += haze * np.exp(-((p[:, 0] - W / 2) ** 2 + (p[:, 1] - H / 2) ** 2) / (2 * (W / 8) ** 2))
+        light = st.enlarge(light.reshape(*x[::10, ::10].shape, 3).astype(np.float32), (H, W), 10)
+        a += np.moveaxis(light, -1, 0) * np.array(colour)[:, None, None]
     k = np.arange(-6, 7)
     for (u, v), m, b in zip(px[ok], V[ok], np.where(np.isfinite(bv[ok]), bv[ok], .6)):
         i, j = int(round(v)), int(round(u))
@@ -119,6 +132,34 @@ def test_gradient_is_measured():
     e, _ = analyse(synthetic(83, 0, 40), "read", "sky", "balance", "fit_gradient")
     left, right = e.grad[:, 5:10].mean(), e.grad[:, -10:-5].mean()
     assert right / left == pytest.approx(1.2, abs=.02)
+
+
+@pytest.mark.parametrize("colours", ["auto", "keep"])
+def test_no_false_colours_in_the_milky_way(colours):
+    """A blue haze exactly on the band cannot be seen from its sides: only the known colour of the stars gives it away."""
+    src = synthetic(330, 55, 62, band=.0012, haze=.0003, seed=3)
+    e, messages = analyse(src, colour=colours)
+    y, x = np.mgrid[0:e.Q.shape[0], 0:e.Q.shape[1]] * e.q + e.q / 2
+    lat, lon = galactic(e.cam.look(np.stack([x.ravel(), y.ravel()], 1) / e.B) @ e.cam.R.T)
+    middle = (np.abs(lat) < 3) & (np.hypot(x - e.W / 2, y - e.H / 2).ravel() < e.W / 8)
+    light = np.median((e.Q - e.black).reshape(-1, 3)[middle], 0)
+    known = [np.interp(np.median(lon[middle]), np.arange(12) * 30, k, period=360) for k in st.BAND]
+    said = any("False colours removed" in m for _, m in messages)
+    if colours == "auto":
+        assert said and light[0] / light[1] == pytest.approx(known[0], abs=.05) and light[2] / light[1] == pytest.approx(known[1], abs=.05)
+    else:
+        assert not said
+
+
+def test_red_nebulae_stay_red():
+    """The correction works over several degrees: hydrogen clouds inside the Milky Way keep their colour."""
+    src = synthetic(330, 55, 62, band=.0012, seed=3)
+    y, x = np.mgrid[0:1000, 0:1500]
+    src.data = src.data.copy()
+    src.data[0] += (.0005 * np.exp(-((x - 750) ** 2 + (y - 500) ** 2) / (2 * 14. ** 2))).astype(np.float32)
+    e, _ = analyse(src)
+    n = (e.Q - e.black)[498 // e.q:503 // e.q, 748 // e.q:753 // e.q].mean((0, 1))
+    assert n[0] / n[1] > 1.6
 
 
 @pytest.mark.parametrize("corner,missing", [(1., False), (.5, True)])

@@ -10,24 +10,29 @@ import Milky_Way as mw
 W, H = 1500, 1000
 
 
-def synthetic(band=True, lamp=False, ground=True, seed=0):
-    """Sky gradient + optional Milky Way (tilted 20 degrees) + stars. Returns (starless, starmask)."""
+def synthetic(band=True, lamp=False, ground=True, seed=0, balance=(1., 1., 1.), haze=0., nebula=0.):
+    """Sky gradient + optional Milky Way (tilted 20 degrees) + stars, with the colours of the sky seen by a camera with this
+    `balance`. `haze` is a blue glow on the middle of the band, `nebula` a small red cloud. Returns (starless, starmask)."""
     rng = np.random.default_rng(seed)
     y, x = np.mgrid[0:H, 0:W].astype(np.float32)
     a = np.radians(20)
     d = (x - W / 2) * np.cos(a) + (y - H / 2) * np.sin(a)
     glow = np.exp(-.5 * (d / (.07 * W)) ** 2)
     sky = 1e-3 + 4e-4 * (y / H) ** 2 + 2e-4 * x / W
-    colour = np.array([1.3, 1., .8])[:, None, None]
+    colour, camera = mw.BAND_COLOUR[:, None, None], np.array(balance)[:, None, None]
     img = np.repeat(sky[None], 3, 0) + rng.normal(0, 4e-6, (3, H, W))
     if band:
         img = img + 1.2e-4 * glow * colour
+    middle = (x - W / 2) ** 2 + (y - H / 2) ** 2
+    img[2] += haze * np.exp(-middle / (2 * 150 ** 2))
+    img[0] += nebula * np.exp(-middle / (2 * 12 ** 2))
     if lamp:
         img = img + 3e-3 * np.exp(-np.hypot(x - W, y - .6 * H) / 150)
     stars = np.zeros((3, H, W), np.float32)
     density = .001 + (.006 * glow if band else 0)
     yy, xx = np.nonzero(rng.random((H, W)) < density)
-    stars[:, yy, xx] = rng.pareto(1.5, len(yy)) * 4e-4 * np.array([1.24, 1., 1.14])[:, None]
+    stars[:, yy, xx] = rng.pareto(1.5, len(yy)) * 4e-4 * mw.STAR_COLOUR[:, None]
+    img, stars = img * camera, stars * camera
     if ground:
         img[:, int(.85 * H):] = 0
         stars[:, int(.85 * H):] = 0
@@ -61,8 +66,52 @@ def test_gradient_is_removed_and_milky_way_kept():
     ok = engine.valid & engine._above()
     peak = np.median(lum[ok & (d < .02)])
     sides = lum[ok & (d > .3)]
-    assert peak == pytest.approx(1.2e-4 * (np.array([1.3, 1, .8]) @ mw.LUM), rel=.15)
+    assert peak == pytest.approx(1.2e-4 * (mw.BAND_COLOUR @ mw.LUM), rel=.15)
     assert abs(np.median(sides)) < .04 * peak
+
+
+def colour(engine, reach=.04):
+    """Colour of the middle of the image, where the band is: red and blue against green."""
+    y, x = np.mgrid[0:engine.h, 0:engine.w]
+    q = np.hypot(x / engine.w - .5, (y / engine.h - .5) * engine.h / engine.w) < reach
+    c = np.median(engine.sky_small[q], 0)
+    return c[0] / c[1], c[2] / c[1]
+
+
+@pytest.mark.parametrize("balance", [(1., 1., 1.), (.57, 1., .61), (1.2, 1., 1.)], ids=["right", "straight from the camera", "calibrated with too much red"])
+@pytest.mark.parametrize("mask", [True, False], ids=["starmask", "no starmask"])
+def test_milky_way_has_the_colour_of_its_stars(balance, mask):
+    starless, stars = synthetic(balance=balance)
+    engine, _ = analyse(starless, stars if mask else None)
+    assert colour(engine) == pytest.approx((mw.BAND_COLOUR[0], mw.BAND_COLOUR[2]), abs=.06 if mask or balance[0] < 1 else .13)
+
+
+def test_no_false_colours_in_the_milky_way():
+    """A blue glow exactly on the band cannot be seen from its sides: only the known colour of the stars gives it away."""
+    engine, messages = analyse(*synthetic(haze=4e-5))
+    assert any("False colours removed" in m for _, m in messages)
+    assert colour(engine) == pytest.approx((mw.BAND_COLOUR[0], mw.BAND_COLOUR[2]), abs=.08)
+    engine.fit_sky(colours=False)
+    assert colour(engine)[1] > mw.BAND_COLOUR[2] + .2, "without the correction the glow stays"
+
+
+def test_red_nebulae_stay_red():
+    engine, _ = analyse(*synthetic(nebula=1.2e-4))
+    assert colour(engine, .004)[0] > 1.8
+
+
+def test_colours_are_left_alone_without_a_milky_way():
+    engine, messages = analyse(*synthetic(band=False))
+    assert not any("False colours removed" in m for _, m in messages)
+    engine.band["p"][0][0] += .05                     # the user drags the band to the right place
+    engine.fit_sky()
+    assert any("False colours removed" in m for _, m in messages)
+
+
+def test_green_removal():
+    r = np.array([[1., 1.4, .8], [1.2, .9, 1.], [0., 0., 0.]], np.float32)
+    assert mw.Engine.no_green(r.copy(), {"green": 100}) == pytest.approx(np.array([[1., .9, .8], [1.2, .9, 1.], [0., 0., 0.]]))
+    assert mw.Engine.no_green(r.copy(), {"green": 0}) == pytest.approx(r)
 
 
 def test_flat_ground_is_not_sky():
@@ -80,7 +129,7 @@ def test_warns_when_there_is_no_milky_way(lamp):
 
 def test_uncalibrated_colour_is_balanced_from_the_stars(example):
     engine, _ = analyse(*(mw.Fits(p) for p in example))
-    assert 1.7 < engine.wb[0] < 2.6 and 1.3 < engine.wb[2] < 2.1
+    assert engine.wb[0] == pytest.approx(1.76, rel=.08) and engine.wb[2] == pytest.approx(1.65, rel=.08)      # measured on single catalogue stars
 
 
 def test_example_data(example):

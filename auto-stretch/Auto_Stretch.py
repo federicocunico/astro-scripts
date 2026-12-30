@@ -63,10 +63,13 @@ from scipy import ndimage as ndi
 from scipy.interpolate import BSpline
 from scipy.spatial import cKDTree
 
-VERSION = "1.1"
+VERSION = "1.2"
 LUM = np.array([.3, .4, .3], np.float32)
 SUN = .65                                   # B-V of a star like the Sun: it is white in the finished picture
 SLOPES = (.27, -.30)                        # how R/G and B/G of a camera change with B-V, used when there are few stars
+# colour of the Milky Way every 30 degrees of galactic longitude, from the centre of the Galaxy: R/G and B/G of all its stars together,
+# seen by a camera balanced on the Sun. Computed from the Gaia DR3 flux maps, band minus the sky on its sides.
+BAND = ((1.27, 1.34, 1.22, 1.16, 1.17, 1.27, 1.10, 1.07, 1.07, 1.12, 1.15, 1.25), (.77, .71, .80, .84, .84, .75, .90, .93, .93, .89, .85, .77))
 
 DEFAULTS = dict(darkness=100, clouds=100, contrast=100, cores=100, colour=100, green=100, noise=100, stars=100, faint_stars=100, temperature=0, tint=0)
 
@@ -1097,7 +1100,7 @@ class Engine:
             what = "the curve of the lens" + (", a slope" if best[0] else "") + (f" and a glow at the {' and '.join(best[1])}" if best[1] else "")
         if far is not None:
             what = "measured on both sides of the Milky Way"
-        self.model = best
+        self.model, self.across = best, far is not None
         self.note(f"Sky gradient removed: {what}, {100 * np.ptp(inside @ LUM) / max(self.level, 1e-9):.0f}% of the sky level")
 
     # ---- step 5: stars and nebulae apart
@@ -1246,6 +1249,13 @@ class Engine:
         # black point: the darkest smooth areas, one value per channel
         soft = blur(Q, max(1., .01 * W / q))
         self.black = np.percentile(soft[ok], 2, axis=0).astype(np.float32)
+        if self.across and self.colour != "keep" and self.F % q == 0:
+            off = self.starlight(Q)
+            self.grad += off / self.lift[..., None]
+            off = enlarge(off, Q.shape[:2], self.F // q)
+            Q, soft = Q - off, soft - off
+            self.black = np.percentile(soft[ok], 2, axis=0).astype(np.float32)
+            self.note("False colours removed from the Milky Way: over several degrees it has the colour of its stars")
         typical = float(np.median((soft[ok] - self.black) @ LUM))
         self.beta = max(1.2 * typical, 3.5 * self.sigma)
         size = max(3, round(40 * self.W / 7752 / q))                                   # brightest thing wider than a star
@@ -1284,6 +1294,31 @@ class Engine:
         self.kind_factors = KINDS[self.kind][1] if self.kind else {}
         if self.kind:
             self.note(f"Settings for: {KINDS[self.kind][0].lower()}")
+
+    def starlight(self, Q):
+        """Below the Milky Way the sky is a guess made colour by colour, and its error looks like a cloud of false colour.
+        From afar the Milky Way has the colour of its stars, which is known: what departs from it over several degrees is not real."""
+        h, w = self.grad.shape[:2]
+        y, x = np.mgrid[0:h, 0:w]
+        d = self.cam.look((np.stack([x.ravel(), y.ravel()], 1) + .5) * self.F / self.B) @ self.cam.R.T
+        north, zero = unit(np.array([192.8595]), np.array([27.1283]))[0], unit(np.array([266.405]), np.array([-28.936]))[0]     # pole and centre of the Galaxy
+        lat = np.degrees(np.arcsin(np.clip(np.abs(d @ north), 0, 1))).reshape(h, w)
+        lon = np.degrees(np.arctan2(d @ np.cross(north, zero), d @ zero)).reshape(h, w)
+        n = shrink(Q, self.F // self.q)[:h, :w] - self.black
+        n = np.pad(n, ((0, h - n.shape[0]), (0, w - n.shape[1]), (0, 0)), mode="edge")
+        wide, floor = 3 * math.radians(self.cam.f * self.B / self.F), .08 * np.percentile(n[self.valid & (lat < 10)] @ LUM, 80)      # 3 degrees
+        off = np.zeros((h, w, 3), np.float32)
+        for c, colour in zip((0, 2), BAND):
+            e = n[..., c] - np.interp(lon, np.arange(12) * 30, colour, period=360) * n[..., 1]
+            rest, q = e, self.valid
+            for _ in range(5):                                          # glowing hydrogen really has another colour: left out
+                near = np.maximum(blur(q.astype(np.float32), wide), 1e-3)
+                s = blur(np.where(q, e, 0).astype(np.float32), wide) / near
+                s = s + blur(np.where(q, e - s, 0).astype(np.float32), wide) / near
+                rest = e - s
+                q = self.valid & (np.abs(rest) < max(2.5 * mad(rest[q]), floor))
+            off[..., c] = s
+        return off * smoothstep((19 - lat) / 7)[..., None].astype(np.float32)
 
     def rough(self, shape, px, y0=0, x0=0):
         return enlarge(self.grain, shape, 128 // px, y0, x0) if self.grain.size > 1 else np.float32(1)

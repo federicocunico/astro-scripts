@@ -32,6 +32,8 @@ The sky is sampled in cells at their 30th percentile, below most stars. A slope 
 
 In fields wider than 45 degrees the recognised sky also tells where the Milky Way is. The gradient is then measured only where the galactic latitude is above 14 degrees, and continued below the band.
 
+Below the band that surface is a guess, made separately for each colour, and its error looks like a cloud of false colour, often blue or green. So, once the stars are apart, the colour of the band is compared with the light of all its stars together, known for every 30 degrees of galactic longitude from the Gaia DR3 flux maps (ESA/Gaia/DPAC, maps served by the CDS in Strasbourg). What departs from it over more than about 3 degrees is removed. Smaller structures, such as red hydrogen clouds and dust lanes, are left as they are. On a real 69 degree field compared with the same Gaia maps, in areas of 4 degrees, the colour error of the band went from 18% to 8% in red and from 9% to 5% in blue. This step is skipped with **Keep as they are**.
+
 ## 5. Stars and nebulae apart
 
 StarNet receives the linear stack, with the sky of the three channels brought to the same level. The stars are the difference between the stack and its result. The light and dark pixels it leaves around the stars are repaired. The diffuse light of very bright cores that it takes for stars, such as the centre of M42, is given back to the nebula.
