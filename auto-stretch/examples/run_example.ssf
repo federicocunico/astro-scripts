@@ -1,0 +1,6 @@
+# Processes the example data without opening the window.
+# In Siril: set this folder as the working directory (or cd to it), then run this script.
+requires 1.4.0
+load orion_linear.fit
+pyscript ../Auto_Stretch.py --auto --starless orion_starless.tif --output output
+save output/result

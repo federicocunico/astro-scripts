@@ -12,7 +12,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 import build
 
 BUILT = [s for s in build.SCRIPTS.values() if build.program(s).exists()]
-EXAMPLES = {"astro-print": ("examples/milky_way_sky.png", ["--jpeg", "--output"]), "milky-way": ("examples/starless_milkyway.fit", ["--tiff"])}
+EXAMPLES = {"auto-stretch": ("examples/orion_linear.fit", ["--starnet", "no", "--output"]),
+            "astro-print": ("examples/milky_way_sky.png", ["--jpeg", "--output"]), "milky-way": ("examples/starless_milkyway.fit", ["--tiff"])}
 pytestmark = pytest.mark.skipif(not BUILT, reason="run `make build` first")
 
 

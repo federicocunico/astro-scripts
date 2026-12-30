@@ -4,6 +4,7 @@ A growing collection of small tools for astrophotography. Each script lives in i
 
 | Script | What it does | Runs in |
 |---|---|---|
+| [Auto Stretch](auto-stretch/) | Turns a linear stack into a finished astrophoto on its own: recognises the sky, balances the colours on known stars, removes the gradient, separates the stars and stretches. Then you adjust | Siril 1.4+ or on its own |
 | [Milky Way](milky-way/) | Turns a linear starless stack into a finished night sky: black background, colourful star clouds, dark dust lanes | Siril 1.4+ or on its own |
 | [Astro Print](astro-print/) | Prepares a finished astrophoto for the paper you choose, from glossy photo paper to plain paper: size, shadows, sharpening, charts of what the paper can hold, and a test sheet | Siril 1.4+ or on its own |
 
@@ -15,6 +16,7 @@ From the folder of this repository:
 
 ```bash
 make milky-way                       # opens the window
+make auto-stretch FILE=stack.fit     # opens the window with a stack
 make astro-print FILE=photo.tif      # opens the window with a photo
 make astro-print FILE=photo.tif ARGS="--auto --paper matte"
 ```
