@@ -1271,7 +1271,8 @@ def run_gui(siril, image=None, start=None, on_ready=None):
             super().__init__()
             self.setWindowTitle(f"Astro Print {VERSION}")
             self.setAcceptDrops(True)
-            self.resize(1280, 820)
+            free = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+            self.resize(min(1280, free.width()), min(820, free.height() - 40))        # small laptop screens, title bar included
             self.engine, self.job, self.from_siril, self.point, self.quiet = None, None, False, None, True
             self.chart, self.hue = None, None
             self.setStyleSheet("""

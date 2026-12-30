@@ -815,7 +815,8 @@ def run_gui(siril, starless=None, stars=None, reference=None, on_ready=None):
         def __init__(self):
             super().__init__()
             self.setWindowTitle(f"Milky Way {VERSION}")
-            self.resize(1240, 760)
+            free = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+            self.resize(min(1240, free.width()), min(760, free.height() - 40))        # small laptop screens, title bar included
             self.engine, self.job, self.from_siril = None, None, False
             self.setStyleSheet("""
                 QWidget{background:#1b1d22;color:#e4e6ea;font-size:13px}
@@ -824,15 +825,22 @@ def run_gui(siril, starless=None, stars=None, reference=None, on_ready=None):
                 QPushButton:hover{background:#383d47} QPushButton:disabled{color:#6d727c;background:#23262c}
                 QPushButton#main{background:#c98a2e;color:#15161a;font-weight:600;border:none} QPushButton#main:hover{background:#dc9b3d}
                 QPushButton#main:disabled{background:#5a482b;color:#15161a}
-                QLabel#h{color:#ffbe5a;font-weight:600;padding-top:6px} QLabel#warn{color:#ffb38a}
+                QLabel#h{color:#ffbe5a;font-weight:600;padding-top:6px} QLabel#warn{color:#ffb38a} QScrollArea{border:none}
+                QScrollBar:vertical{background:#1b1d22;width:8px;margin:0} QScrollBar::handle:vertical{background:#444955;border-radius:4px;min-height:30px}
+                QScrollBar::add-line,QScrollBar::sub-line,QScrollBar::add-page,QScrollBar::sub-page{height:0;background:none}
                 QSlider::groove:horizontal{height:4px;background:#3a3e47;border-radius:2px}
                 QSlider::handle:horizontal{width:14px;margin:-6px 0;border-radius:7px;background:#ffbe5a}""")
             root = QtWidgets.QHBoxLayout(self)
-            side = QtWidgets.QWidget()
-            side.setFixedWidth(340)
-            L = QtWidgets.QVBoxLayout(side)
+            side, panel = QtWidgets.QVBoxLayout(), QtWidgets.QWidget()
+            L = QtWidgets.QVBoxLayout(panel)
             L.setContentsMargins(0, 0, 8, 0)
             L.setSpacing(5)
+            scroll = QtWidgets.QScrollArea()                    # on a small screen the sliders scroll, the buttons below stay
+            scroll.setWidget(panel)
+            scroll.setWidgetResizable(True)
+            scroll.setFixedWidth(348)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            side.addWidget(scroll, 1)
             head = lambda t: (lambda q: (q.setObjectName("h"), L.addWidget(q)))(QtWidgets.QLabel(t))
             head("Images")
             self.files = {}
@@ -876,8 +884,8 @@ def run_gui(siril, starless=None, stars=None, reference=None, on_ready=None):
             self.tiff = QtWidgets.QPushButton("Export 16-bit TIFFs")
             self.tiff.setToolTip("Saves the full sky, clouds only and stars only (blend them with Screen)")
             self.tiff.clicked.connect(lambda: self.export(True))
-            L.addWidget(self.apply); L.addWidget(self.tiff)
-            root.addWidget(side)
+            side.addWidget(self.apply); side.addWidget(self.tiff)
+            root.addLayout(side)
             right = QtWidgets.QVBoxLayout()
             self.view = View()
             self.view.moved.connect(self.refit)

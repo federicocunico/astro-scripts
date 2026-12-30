@@ -48,7 +48,7 @@ Add a row to the table in the main [README](README.md) ✔. Everything is in Eng
 
 4. **Same command line everywhere** ✔: the image is the first, optional argument. Without it the script uses the image open in Siril, or lets you choose a file in the window. `--auto` works without a window, `--version` and `--help` always work, `--params` takes fine tuning as JSON. In headless Siril the window never opens.
 
-5. **The window opens without Siril** ✔ and has a Browse button. Long work runs in a thread. Errors are shown as a sentence, never as a traceback ✔.
+5. **The window opens without Siril** ✔ and has a Browse button. It fits a laptop screen of 1280 x 720 ✔: long panels scroll, the main buttons stay visible. Long work runs in a thread. Errors are shown as a sentence, never as a traceback ✔.
 
 6. **Files:** read the formats that make sense for the script, never overwrite, never reduce the bit depth of the data. FITS and Siril images are stored bottom-up.
 

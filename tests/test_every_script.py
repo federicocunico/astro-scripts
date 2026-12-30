@@ -20,7 +20,7 @@ def run(*_):
     app = QtWidgets.QApplication.instance()
     QtCore.QTimer.singleShot(300, app.quit)
     shown = [w for w in app.topLevelWidgets() if w.isVisible()]
-    print("WINDOWS", len(shown))
+    print("WINDOWS", len(shown), "SIZE", shown[0].width(), shown[0].height())
     return real()
 real = QtWidgets.QApplication.exec
 QtWidgets.QApplication.exec = run
@@ -68,6 +68,14 @@ class TestRules:
     def test_window_opens_without_siril(self, script):
         r = run("-c", OPEN_WINDOW, script)
         assert r.returncode == 0 and "WINDOWS 1" in r.stdout, r.stderr
+
+    def test_window_fits_a_laptop(self, script, tmp_path):
+        """1920x1080 enlarged to 150%, as many laptops are set: 1280x720, minus the title bar."""
+        screen = tmp_path / "screen.json"
+        screen.write_text('{"screens":[{"name":"laptop","x":0,"y":0,"width":1280,"height":720,"logicalDpi":96,"dpr":1}]}')
+        r = run("-c", OPEN_WINDOW, script, QT_QPA_PLATFORM=f"offscreen:configfile={screen}")
+        w, h = map(int, re.search(r"SIZE (\d+) (\d+)", r.stdout).groups())
+        assert w <= 1280 and h <= 690
 
     @pytest.mark.skipif(not shutil.which("make"), reason="make is not installed")
     def test_make_command(self, script):
