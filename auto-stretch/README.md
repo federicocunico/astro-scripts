@@ -37,7 +37,7 @@ To have it in Siril's **Scripts** menu, put `Auto_Stretch.py` in a folder listed
 ## Workflow
 
 1. Stack with darks and flats. Do not stretch, and skip background extraction.
-2. Crop the ragged borders left by the stacking.
+2. Crop wide or slanted borders left by the stacking. Narrow ones are trimmed by the script.
 3. Open the stack in Siril and start the script, or give it the file.
 4. Press **Compute automatically**. StarNet takes most of the time: about 8 minutes for 40 megapixels on a laptop. Its result is kept in the temporary folder, so trying again on the same stack takes seconds.
 5. Read the lines below the picture: they say what was recognised and warn about problems.
@@ -66,7 +66,7 @@ All sliders start from the automatic value, which is 100 (0 for temperature and 
 
 **Target** accepts a name (`Rosette`), a number (`M31`), a position (`83.8 -5.4`, right ascension and declination in degrees) or a kind of subject. The kind changes a few starting values: for example, green is kept for comets and planetary nebulae.
 
-**More options** holds the optional information, the choice to keep the colours as they are, and how much gradient to remove.
+**More options** holds the optional information, the choice to keep the colours as they are, how much gradient to remove, and whether to trim the noisy borders.
 
 ## Files
 
@@ -113,6 +113,7 @@ In an `.ssf` script, after loading the stack: `pyscript Auto_Stretch.py --auto`
 | `--starnet PROGRAM` | Where StarNet is, or `no` for the built-in separation |
 | `--colours auto\|keep` | Balance the colours on the stars, or keep them |
 | `--gradient auto\|gentle\|strong\|off` | How much sky gradient to remove |
+| `--borders trim\|keep` | Trim the noisy lines along the sides, where fewer frames overlap (default), or keep the full size of the stack |
 | `--output FOLDER` | Where to save. Default: next to the stack |
 | `--layers`, `--png`, `--jpeg` | Extra files |
 | `--params JSON` | Fine tuning, for example `'{"darkness": 120, "stars": 80}'` |
@@ -122,7 +123,7 @@ Parameter names: `darkness`, `clouds`, `contrast`, `cores`, `colour`, `green`, `
 ## Limitations
 
 - **Recognising the sky is reliable for fields of 12 degrees or more**, which is up to about 110 mm with an APS-C camera. In a test on random positions it worked 11 times out of 12 at 12 degrees, 6 out of 12 at 8 degrees, and rarely below. It never gave a wrong position. When it fails, the colours are balanced on the average star instead, which can be wrong by 5-10%, and the flat is not checked.
-- **A missing flat is noticed and compensated, but not cured.** The loss of light is estimated from the stars and the sky. On one real lens the estimate was within 7% over most of the frame and off by 14% in the extreme corners. Leftover light in the corners is normal.
+- **A missing flat is noticed and compensated, but not cured.** The loss of light is estimated from the sky and the stars. On one lens whose flat is known, the estimate was within about 5% from the centre to the corners. Dust spots on the sensor are not corrected, and the corners stay noisier. Faint, wide patches of colour can also be what is left of the correction, so do not take them for nebulae.
 - Lens flares and reflections from lamps stay in the picture.
 - A landscape must be masked to black first. For wide skies with the Milky Way, [Milky Way](../milky-way/) gives more control.
 - The built-in star separation is softer than StarNet inside bright nebulae.

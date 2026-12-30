@@ -10,7 +10,7 @@ import tifffile
 import Auto_Stretch as st
 
 
-def synthetic(ra, de, field=40., W=1500, H=1000, colour=(.55, 1., .6), corner=1., sky=.004, seed=0, mirror=False):
+def synthetic(ra, de, field=40., W=1500, H=1000, colour=(.55, 1., .6), corner=1., sky=.004, seed=0, mirror=False, lens=None, level=0., dust=0.):
     """The real stars of the catalogue as a camera would see them: known pointing, colour response and light loss in the corners."""
     rng = np.random.default_rng(seed)
     ra0, de0, V, bv = st.catalogue()[:4]
@@ -24,8 +24,9 @@ def synthetic(ra, de, field=40., W=1500, H=1000, colour=(.55, 1., .6), corner=1.
     ok = front & (px > 6).all(1) & (px[:, 0] < W - 7) & (px[:, 1] < H - 7) & (V < 8.5)
     y, x = np.mgrid[0:H, 0:W].astype(np.float32)
     r2 = ((x - W / 2) ** 2 + (y - H / 2) ** 2) / ((W / 2) ** 2 + (H / 2) ** 2)
-    loss = 1 - (1 - corner) * r2
-    a = np.repeat((sky * (1 + .2 * x / W) * loss)[None], 3, 0) * np.array(colour)[:, None, None]
+    loss = 1 - (1 - corner) * r2 if lens is None else lens(np.sqrt(r2))
+    cloud = dust * np.clip(np.sin(x / 90) * np.sin(y / 70 + x / 200), 0, 1)
+    a = np.repeat(((sky * (1 + .2 * x / W) + cloud) * loss)[None], 3, 0) * np.array(colour)[:, None, None]
     k = np.arange(-6, 7)
     for (u, v), m, b in zip(px[ok], V[ok], np.where(np.isfinite(bv[ok]), bv[ok], .6)):
         i, j = int(round(v)), int(round(u))
@@ -33,7 +34,7 @@ def synthetic(ra, de, field=40., W=1500, H=1000, colour=(.55, 1., .6), corner=1.
         light = .5 * 10 ** (-.4 * (m - 4.)) * loss[i, j]
         for n, (q, s) in enumerate(zip(colour, (st.SLOPES[0], 0, st.SLOPES[1]))):
             a[n, i - 6:i + 7, j - 6:j + 7] += light * q * math.exp(s * (b - st.SUN)) * g
-    a = np.minimum(a + rng.normal(0, 4e-5, a.shape), 1)
+    a = np.minimum(a + level + rng.normal(0, 4e-5, a.shape), 1)
     if mirror:
         a = a[:, :, ::-1]
     src = st.Pixels(a[:, ::-1].astype(np.float32).copy())      # FITS rows start at the bottom
@@ -91,6 +92,11 @@ def test_known_targets():
         st.find_target("not a thing")
 
 
+@pytest.fixture
+def orion_parts(example):
+    return st.read_image(example[0]), st.read_image(example[1])
+
+
 # ---- colours, gradient, flat
 def test_white_balance_from_known_stars():
     e, messages = analyse(synthetic(83, 0, colour=(.5, 1., .7)), "read", "sky", "balance")
@@ -122,6 +128,77 @@ def test_missing_flat_is_noticed_and_estimated(corner, missing):
     if missing:
         assert float(e.lift[2, 2]) == pytest.approx(1 / corner, rel=.2)
         assert float(e.lift[e.lift.shape[0] // 2, e.lift.shape[1] // 2]) == pytest.approx(1, abs=.02)
+
+
+def test_missing_flat_with_a_lens_that_darkens_all_at_once():
+    """Flat for a third of the way, then a sudden fall, above a constant level and with dust all over: the case of the Pleiades at f/1.4."""
+    lens = lambda r: 1 / (1 + .9 * np.clip((r - .3) / .7, 0, None) ** 2)
+    e, messages = analyse(synthetic(83, 0, 40, lens=lens, level=.04, dust=1.5e-4), "read", "sky", "balance", "fit_gradient")
+    assert any("without a flat" in w for w in e.warnings) and not any("glow" in m for _, m in messages)
+    r = np.linspace(.05, .95, 10)
+    assert e.lens(r ** 2) == pytest.approx(lens(r), rel=.1)
+    h, w = e.small.shape[:2]
+    y, x = np.mgrid[0:h, 0:w]
+    d = np.hypot(x - w / 2, y - h / 2) / math.hypot(w / 2, h / 2)
+    left = (e.small * e.wb - e.grad)[..., 1]
+    rings = [np.percentile(left[e.valid & (np.abs(d - m) < .05)], 30) for m in np.arange(.1, .95, .1)]
+    assert np.ptp(rings) < 1.2e-4                                    # 3% of the sky: no rings and no bright corners
+
+
+def with_noisy_borders(landscape=0):
+    src = synthetic(83, 0, 40)
+    a = np.stack([src.rows(c, 0, src.shape[1]) for c in range(3)])
+    rng, (_, h, w) = np.random.default_rng(5), a.shape
+    a[:, :14] += rng.normal(0, 1.5e-4, (3, 14, w))
+    a[:, :, w - 9:] += rng.normal(0, 1.5e-4, (3, h, 9))
+    if landscape:
+        a[:, h - landscape:] = 0
+    return a.astype(np.float32), h, w
+
+
+def test_noisy_borders_are_trimmed():
+    a, h, w = with_noisy_borders()
+    e, messages = analyse(st.Pixels(a[:, ::-1].copy()), "read")
+    top, end, left, right = e.box
+    assert 12 <= top <= 18 and 7 <= w - right <= 13 and (left, end) == (0, h)
+    assert any("trimmed" in m for _, m in messages)
+    assert not e.valid[:top // e.F].any()
+    e, _ = analyse(st.Pixels(a[:, ::-1].copy()), "read", borders="keep")
+    assert e.box == (0, h, 0, w)
+
+
+def test_a_masked_landscape_is_not_a_border():
+    a, h, w = with_noisy_borders(landscape=200)
+    e, _ = analyse(st.Pixels(a[:, ::-1].copy()), "read")
+    assert e.box[1] == h and e.box[0] >= 12
+
+
+def test_trimmed_files_and_close_up_match(tmp_path):
+    a, h, w = with_noisy_borders()
+    e, _ = analyse(st.Pixels(a[:, ::-1].copy()))
+    files = e.save({}, str(tmp_path), "x", layers=True)
+    W, H = e.size
+    full = tifffile.imread(files[0])
+    assert (W, H) != (w, h) and all(tifffile.imread(f).shape == (H, W, 3) for f in files)
+    near = e.close_up({}, 0, 0, 120, 80)                             # the first corner of the preview is the first corner of the file
+    assert np.abs(near - full[:80, :120] / 65535).max() < 2e-3
+    p = e.preview({})
+    assert p.shape[1] / p.shape[0] == pytest.approx(W / H, rel=.02)
+
+
+def test_pixels_left_by_starnet_are_repaired(orion_parts):
+    src, starless = orion_parts
+    a = np.stack([starless.rows(c, 0, starless.shape[1]) for c in range(3)])
+    s = np.stack([src.rows(c, 0, src.shape[1]) for c in range(3)])
+    y, x = np.unravel_index(np.argmax(np.where(np.arange(s.shape[2]) < 200, (s - a).sum(0), 0)[100:300]), (200, s.shape[2]))
+    y += 100
+    dirty = a.copy()
+    dirty[:, y, x + 6:x + 11] += np.array([1, -1, 1, -1, 1]) * 2e-3                      # a row of light and dark pixels, six pixels away from a star
+    out = []
+    for k in (a, dirty):
+        e, _ = analyse(st.Pixels(s[:, ::-1].copy()), focal=56., pixel=9.12, starless=st.Pixels(k[:, ::-1].copy()))
+        out.append(e.close_up({}, (x + 8) / e.W, y / e.H, 20, 20, "starless"))
+    assert np.abs(out[0] - out[1]).max() < .03
 
 
 def test_warns_about_stretched_and_extracted_images():

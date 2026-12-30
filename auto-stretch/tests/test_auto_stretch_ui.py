@@ -32,8 +32,8 @@ class FakeSiril:
         px.focal, px.pixel = f.focal, f.pixel
         return px
 
-    def put(self, image):
-        self.result = image
+    def put(self, engine, settings):
+        self.result = engine.render(settings, (), True)
 
     def log(self, message, kind=""):
         pass
@@ -45,7 +45,7 @@ class FakeSiril:
 def drive(siril, steps, **options):
     """Opens the window, runs `steps(window, wait)` once the automatic analysis is done, closes it."""
     outcome = {}
-    a = argparse.Namespace(**{**dict(image=None, target="", starless=None, starnet="no", focal=None, pixel=None, colours="auto", gradient="auto", params="{}"), **options})
+    a = argparse.Namespace(**{**dict(image=None, target="", starless=None, starnet="no", focal=None, pixel=None, colours="auto", gradient="auto", borders="trim", params="{}"), **options})
 
     def wait(window, limit=90000):
         timer = QtCore.QElapsedTimer()

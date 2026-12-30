@@ -60,9 +60,10 @@ import numpy as np
 import tifffile
 from PIL import Image
 from scipy import ndimage as ndi
+from scipy.interpolate import BSpline
 from scipy.spatial import cKDTree
 
-VERSION = "1.0"
+VERSION = "1.1"
 LUM = np.array([.3, .4, .3], np.float32)
 SUN = .65                                   # B-V of a star like the Sun: it is white in the finished picture
 SLOPES = (.27, -.30)                        # how R/G and B/G of a camera change with B-V, used when there are few stars
@@ -73,7 +74,7 @@ DEFAULTS = dict(darkness=100, clouds=100, contrast=100, cores=100, colour=100, g
 KINDS = {
     "nebula": ("Nebula", {}),
     "oxygen": ("Nebula with blue-green oxygen", dict(green=.2)),
-    "dust": ("Dust and reflection nebula", dict(clouds=1.35)),
+    "dust": ("Dust and reflection nebula", dict(clouds=1.35, colour=.85)),
     "galaxy": ("Galaxy", dict(clouds=.8)),
     "cluster": ("Star cluster", dict(stars=1.1, faint_stars=.6)),
     "wide": ("Wide field, Milky Way", dict(clouds=1.1, faint_stars=1.3)),
@@ -730,7 +731,7 @@ SIDES = ("bottom", "top", "left", "right")
 
 
 class Engine:
-    def __init__(self, src, target="", focal=None, pixel=None, starless=None, starnet="auto", colour="auto", gradient="auto", log=print, progress=lambda m, p: None):
+    def __init__(self, src, target="", focal=None, pixel=None, starless=None, starnet="auto", colour="auto", gradient="auto", log=print, progress=lambda m, p: None, borders="trim"):
         self.src, self.given, self.log, self.progress = src, starless, log, progress
         self.H, self.W = src.shape[1:]
         if starless is not None and starless.shape != src.shape:
@@ -740,8 +741,9 @@ class Engine:
         self.target, self.ra, self.de, self.kind = find_target(target)
         self.focal, self.pixel = focal or src.focal, pixel or src.pixel
         self.starnet, self.colour, self.slope = starnet, colour, gradient
+        self.borders, self.box = borders, (0, self.H, 0, self.W)                # the box is the part of the picture that is delivered
         self.report, self.warnings, self.child, self.stop = [], [], None, False
-        self.corner, self.fall = None, None                    # light lost towards the corners, when the flat is missing
+        self.corner, self.fall, self.lens = None, None, None                    # light lost towards the corners, when the flat is missing
 
     def note(self, text):
         self.report.append(text)
@@ -783,6 +785,8 @@ class Engine:
         self.valid = ndi.binary_erosion(ok, iterations=3, border_value=1)
         self.valid[:2] = self.valid[-2:] = False
         self.valid[:, :2] = self.valid[:, -2:] = False
+        if self.borders != "keep":
+            self.find_borders()
         if self.valid.mean() < .1:
             raise ValueError("Not enough sky: the image is almost entirely black")
         med = np.median(self.small[self.valid], 0)
@@ -793,6 +797,29 @@ class Engine:
             self.warn("background extraction was already applied to this image and may have erased faint nebulae. The stack from before it gives a better result.")
         self.B = max(1, round(W / 2600))
         self.mid = per_channel(lambda c: bin_rows(lambda a, b: src.rows(c, a, b), H, W, self.B)) if self.B != F else self.small
+
+    def find_borders(self):
+        """The frames of a stack never overlap exactly: along the sides fewer of them add up, and the noise grows. Those lines are left out."""
+        H, W, n = self.H, self.W, max(self.H, self.W) // 20
+        rows = [self.src.rows(1, y, min(y + 64, H)) for y in range(0, H, max(64, H // 24))]
+        lines = {"top": self.src.rows(1, 0, n), "bottom": self.src.rows(1, H - n, H)[::-1],
+                 "left": np.concatenate([a[:, :n] for a in rows]).T, "right": np.concatenate([a[:, :-n - 1:-1] for a in rows]).T}
+        cut = {}
+        for side, a in lines.items():
+            d = np.diff(a, axis=1)
+            sg = ndi.median_filter(np.median(np.abs(d - np.median(d, 1, keepdims=True)), 1), 5, mode="nearest")
+            usual = np.median(sg[n * 3 // 5:])
+            odd = (sg > 1.3 * usual) | (sg < .5 * usual)
+            k = n if odd.all() else int(np.argmin(odd))
+            cut[side] = k if usual > 0 and k < n // 2 else 0                                   # deeper than that it is something else, such as a masked landscape
+        if any(cut.values()):
+            self.box = cut["top"], H - cut["bottom"], cut["left"], W - cut["right"]
+            y0, y1, x0, x1 = self.box
+            F = self.F
+            keep = np.zeros_like(self.valid)
+            keep[-(-y0 // F):y1 // F, -(-x0 // F):x1 // F] = True
+            self.valid &= keep
+            self.note("Noisy borders trimmed, where fewer frames overlap: " + ", ".join(f"{k} px {side}" for side, k in cut.items() if k))
 
     # ---- step 2: which piece of sky is it
     def sky(self):
@@ -865,14 +892,8 @@ class Engine:
         if min(a.sum(), b.sum()) >= 15:
             self.corner = float(np.exp(np.median(m[b]) - np.median(m[a])))
             if self.corner < .78:
-                q = np.stack([r ** 2, r ** 4], -1)
-                k = ok.copy()
-                for _ in range(8):
-                    z = np.linalg.lstsq(np.c_[np.ones(k.sum()), q[k]], m[k], rcond=None)[0]
-                    e = m - z[0] - q @ z[1:]
-                    k = ok & (np.abs(e) < 2.5 * mad(e[k]))
-                self.fall = z[1:]
-                self.warn(f"towards the corners the stars have {self.corner:.0%} of the light they should: this stack was probably made without a flat. The loss was estimated from the stars and corrected, but a real flat gives a better result.")
+                self.fall = r[ok] ** 2, m[ok]
+                self.warn(f"towards the corners the stars have {self.corner:.0%} of the light they should: this stack was probably made without a flat. The loss was estimated and corrected, but a real flat gives a better result.")
 
     # ---- step 3: white balance
     def balance(self):
@@ -915,13 +936,22 @@ class Engine:
         self.note(f"White balance: red x{self.wb[0]:.2f}, blue x{self.wb[2]:.2f}, {how}")
 
     # ---- step 4: sky gradient
+    def radius(self, X, Y):
+        """Square of the distance from the centre, 1 in the corners."""
+        return np.minimum((X * X * self.W ** 2 + Y * Y * self.H ** 2) / (self.W ** 2 + self.H ** 2), 1)
+
+    @staticmethod
+    def curve(q):
+        """Pieces of a smooth free curve from the centre to the corners. Lenses differ: some darken slowly, some all at once."""
+        return BSpline.design_matrix(np.ravel(q), np.r_[0, 0, 0, np.linspace(0, 1, 6), 1, 1, 1], 3).toarray().reshape(*np.shape(q), 8)
+
     def basis(self, X, Y, model):
         deg, sides = model
         t = [X ** i * Y ** j for i in range(deg + 1) for j in range(deg + 1 - i)]
-        if self.fall is not None and deg:
-            q = (X * X * self.W ** 2 + Y * Y * self.H ** 2) / (self.W ** 2 + self.H ** 2)              # without a flat the sky is darkened like the stars,
-            loss = np.maximum(1 + self.fall[0] * q + self.fall[1] * q * q + self.fall[2] * q ** 3, .1)       # above a constant level
-            t = [np.ones_like(q)] + [k * loss for k in t]
+        if self.fall is not None:                                       # without a flat: the curve of the lens, and what is left of the sky darkened by it
+            q = self.radius(X, Y)
+            loss = self.lens(q) if self.lens else 1
+            t = list(np.moveaxis(self.curve(q), -1, 0)) + [k * loss for k in (X, Y, X * Y, X * X - Y * Y)[:2 * deg]]
         for side in sides:
             away, along = {"bottom": (1 - Y, X), "top": (1 + Y, X), "right": (1 - X, Y), "left": (1 + X, Y)}[side]
             glow = np.exp(-away / .16)
@@ -951,18 +981,6 @@ class Engine:
         if ok.sum() < 60:
             raise ValueError("Not enough sky to measure the gradient")
         G, x, y = cell.reshape(-1, 3), X.ravel(), Y.ravel()
-        if self.fall is not None and len(self.fall) == 2:
-            # shape of the loss from the sky, which is smooth and precise; its size from the stars, because the sky also holds a constant level
-            q = ((x * W) ** 2 + (y * H) ** 2) / (W * W + H * H)
-            A, g, k = np.stack([q, q * q, q ** 3, np.ones_like(q), x, y, x * q, y * q], -1), G @ LUM, ok.copy()
-            for _ in range(12):
-                z = np.linalg.lstsq(A[k], g[k], rcond=None)[0]
-                e = g - A @ z
-                k = ok & (np.abs(e) < 2.5 * mad(e[k]))
-            p = np.linspace(.02, .6, 30)
-            sky, stars = np.stack([p, p * p, p ** 3], -1) @ z[:3], np.exp(self.fall[0] * p + self.fall[1] * p * p) - 1
-            self.fall = z[:3] * max(.93 * float(sky @ stars / (sky @ sky)), 0)       # .93: towards the corners stars also get wider and lose some light (checked on a real flat)
-
         far = None
         if self.slope == "auto" and self.kind == "wide" and self.cam is not None:
             p = np.stack([(x + 1) * W / 2 / self.B, (y + 1) * H / 2 / self.B], -1)
@@ -992,7 +1010,7 @@ class Engine:
             r = blur(fill_holes(r.astype(np.float32), wq > .3), 2.)
             return (A @ z).reshape(h, w, 3) + r
 
-        def fit(model):
+        def fit(model, ok=ok):
             A, k = self.basis(x, y, model), ok.copy()
             for _ in range(40):
                 z = np.linalg.lstsq(A[k], G[k], rcond=None)[0]
@@ -1016,6 +1034,23 @@ class Engine:
                         found[side] = p - r
             return max(found, key=found.get) if found else None
 
+        if self.fall is not None:
+            # The shape of the loss comes from the sky, which is smooth and precise. Its size comes from the stars, because the sky also holds a constant level.
+            q, m = self.fall
+            edge = np.linspace(0, 1, 101)
+            for _ in range(4):
+                z = fit((2, ()), ok if far is None else far)[0][:8] @ LUM
+                drop = self.curve(edge) @ z
+                drop = np.maximum.accumulate(drop[0] - drop)              # a lens never gets brighter outwards
+                best = None
+                for size in np.geomspace(1.02, 40, 300) * max(drop[-1], 1e-9):
+                    e = m - np.log(1 - np.interp(q, edge, drop) / size)
+                    e = np.abs(e - np.median(e))
+                    e = np.mean(np.minimum(e, .5))
+                    if best is None or e < best[0]:
+                        best = e, size
+                v = 1 - .93 * drop / best[1]                                 # .93: towards the corners stars also get wider and lose some light (checked on a real flat)
+                self.lens = lambda q, v=v: np.interp(q, edge, v)
         self.level0 = float(np.median(G[ok] @ LUM))
         if self.slope in ("off", "gentle"):
             best = (0 if self.slope == "off" else 1, ())
@@ -1028,7 +1063,7 @@ class Engine:
             z, k = fit(best)
             z2, k2 = fit((2, ()))
             both = k | k2
-            if self.fall is not None or np.std((G - self.basis(x, y, (2, ())) @ z2)[both]) < .9 * np.std((G - self.basis(x, y, best) @ z)[both]):
+            if np.std((G - self.basis(x, y, (2, ())) @ z2)[both]) < .9 * np.std((G - self.basis(x, y, best) @ z)[both]):
                 best, z, k = (2, ()), z2, k2
             for _ in range(3):
                 side = glowing(z, k, best)
@@ -1043,12 +1078,23 @@ class Engine:
             self.grad = np.stack([ndi.map_coordinates(sky[..., c], [i, j], order=1, mode="nearest") for c in range(3)], -1).astype(np.float32)
         else:
             self.grad = (self.basis((fx + .5) * self.F / W * 2 - 1, (fy + .5) * self.F / H * 2 - 1, best) @ z).astype(np.float32)
-        r = ((fx + .5) * self.F / W * 2 - 1) ** 2 * W * W + ((fy + .5) * self.F / H * 2 - 1) ** 2 * H * H
-        r = np.minimum(r / (W * W + H * H), 1)
-        self.lift = np.ones_like(r, np.float32) if self.fall is None else (1 / np.maximum(1 + self.fall[0] * r + self.fall[1] * r * r + self.fall[2] * r ** 3, .1)).astype(np.float32)
+        r = self.radius((fx + .5) * self.F / W * 2 - 1, (fy + .5) * self.F / H * 2 - 1)
+        if self.fall is not None and far is None:
+            # Nothing in the sky forms rings around the centre of the picture: what is left of them belongs to the lens.
+            e = (G - self.basis(x, y, best) @ z).reshape(h, w, 3)
+            e = np.stack([ndi.median_filter(e[..., c], 3, mode="nearest") for c in range(3)], -1).reshape(-1, 3)
+            d, mid = np.sqrt(self.radius(x, y)), np.arange(.15, 1, .05)
+            ring = np.array([np.percentile(e[ok & (np.abs(d - m) < .05)], 30, axis=0) if (ok & (np.abs(d - m) < .05)).sum() > 20 else [np.nan] * 3 for m in mid])
+            use = np.isfinite(ring[:, 0])
+            if use.sum() > 5:
+                ring = ndi.gaussian_filter1d(ring[use], .8, axis=0, mode="nearest")
+                self.grad += np.stack([np.interp(np.sqrt(r), mid[use], ring[:, c]) for c in range(3)], -1).astype(np.float32)
+        self.lift = np.ones_like(r, np.float32) if self.fall is None else (1 / np.maximum(self.lens(r), .1)).astype(np.float32)
         inside = self.grad[self.valid]
         self.level = float(np.median(inside @ LUM))
         what = {0: "only a constant level", 1: "a slope", 2: "a curved surface"}[best[0]] + (f" and a glow at the {' and '.join(best[1])}" if best[1] else "")
+        if self.fall is not None:
+            what = "the curve of the lens" + (", a slope" if best[0] else "") + (f" and a glow at the {' and '.join(best[1])}" if best[1] else "")
         if far is not None:
             what = "measured on both sides of the Milky Way"
         self.model = best
@@ -1130,10 +1176,13 @@ class Engine:
             up = enlarge(self.lift, n.shape[:2], self.F, y0, x0)[..., None]
             n *= up
             S *= up
-        # star removal leaves light and dark pixels on the edge of bright stars
-        near = ndi.maximum_filter(S.max(-1), 9) > .007 * self.white
-        yy, xx = np.nonzero(near)
-        if len(yy) and self.sigma:
+        # StarNet leaves alternating light and dark pixels around the stars, sometimes several pixels away from them
+        yy = ()
+        if self.sigma and not isinstance(self.starless, Soft):
+            near = ndi.maximum_filter(S.max(-1), 21) > 15 * self.sigma
+            odd = (np.abs(n - ndi.uniform_filter(n, (5, 5, 1), mode="nearest")) > 2 * self.sigma).any(-1)
+            yy, xx = np.nonzero(near & odd)
+        if len(yy):
             win = np.lib.stride_tricks.sliding_window_view(np.pad(n, ((2, 2), (2, 2), (0, 0)), mode="edge"), (5, 5), (0, 1))
             for a in range(0, len(yy), 200000):
                 i, j = yy[a:a + 200000], xx[a:a + 200000]
@@ -1201,14 +1250,17 @@ class Engine:
         self.beta = max(1.2 * typical, 3.5 * self.sigma)
         size = max(3, round(40 * self.W / 7752 / q))                                   # brightest thing wider than a star
         peak = float(ndi.grey_opening((Q + S - self.black) @ LUM * ok, (size, size)).max())
-        self.top = float(np.clip(1.5 * peak, 300 * self.beta, max(.56 * self.white, 300 * self.beta)))
+        self.top = float(np.clip(4 * peak, 300 * self.beta, max(.56 * self.white, 300 * self.beta)))
         self.span = math.asinh(self.top / self.beta)
         self.typical = max(math.asinh(typical / self.beta) / self.span, 1e-3)
         # very bright cores belong to the nebula, even if they were taken for stars
         T = np.arcsinh(np.maximum((Q - self.black) @ LUM, 0) / self.beta) / self.span
-        self.heart = smoothstep((blur(T, 6 / q) - .74) / .1).astype(np.float32)
-        Q += S * self.heart[..., None]
-        self.Q, self.S = Q, S * (1 - self.heart[..., None])
+        heart = smoothstep((blur(T, 6 / q) - .74) / .1).astype(np.float32)[..., None]
+        size = max(3, round(28 * self.W / 7752 / q))                                   # only the light wider than a star goes back: the stars inside stay stars
+        wide = np.stack([ndi.gaussian_filter(ndi.grey_opening(S[..., c], (size, size), mode="nearest"), size / 4) for c in range(3)], -1) if heart.max() > 0 else 0 * S
+        self.back = np.minimum(wide * heart, S)
+        self.point = 1 - (self.back @ LUM) / np.maximum(S @ LUM, 1e-9)
+        self.Q, self.S = Q + self.back, S - self.back
         L = self.code[::3, ::3][ok[:, :].repeat(q, 0).repeat(q, 1)[::3, ::3]]
         p99, p999 = (self.unit * (2 ** (np.percentile(L, x) / 2600) - 1) for x in (99, 99.9))
         self.star_ref = float(max(math.sqrt(max(.21 * p99, 1e-9) * max(.0154 * p999, 1e-9)), 25 * self.sigma))
@@ -1287,7 +1339,8 @@ class Engine:
         T = T * (1 + lift * np.exp(-(np.log(np.maximum(T, 1e-4) / .13) / .62) ** 2))
         eps = 1.8 * self.sigma + .1 * self.beta
         col = (np.maximum(n, 0) + eps) / (L[..., None] + eps)
-        sat = (1 + .85 * (P["colour"] / 100) if P["colour"] >= 100 else 1.85 * P["colour"] / 100) * (1 - .35 * np.clip((T - .5) / .4, 0, 1))
+        vivid = P["colour"] / 100 * k.get("colour", 1)
+        sat = (1 + .85 * vivid if vivid >= 1 else 1.85 * vivid) * (1 - .35 * np.clip((T - .5) / .4, 0, 1))
         col = np.clip(1 + sat[..., None] * (col - 1), 0, 3.2)
         col /= np.maximum(col @ LUM, 1e-3)[..., None]
         o = T[..., None] * col
@@ -1314,6 +1367,12 @@ class Engine:
         return 1 - (1 - neb) * (1 - st), st
 
     def preview(self, P, mode="result"):
+        a = self.whole(P, mode)
+        y0, y1, x0, x1 = self.box
+        h, w = a.shape[0] / self.H, a.shape[1] / self.W
+        return a[math.ceil(y0 * h):int(y1 * h), math.ceil(x0 * w):int(x1 * w)] if self.box != (0, self.H, 0, self.W) else a
+
+    def whole(self, P, mode):
         P = {**DEFAULTS, **P}
         if mode == "before":
             a = self.small
@@ -1339,7 +1398,7 @@ class Engine:
             y1 = min(y + 32, h)
             T[y:y1] = table[self.code[y * f:y1 * f, :w * f]].reshape(y1 - y, f, w, f).mean((1, 3))
         list(POOL.map(strip, range(0, h, 32)))
-        T *= (1 - shrink(self.heart, self.p)[:h, :w]) * self.tiny_land[..., 0]
+        T *= shrink(self.point, self.p)[:h, :w] * self.tiny_land[..., 0]
         col, _ = self.star_colour(self.tiny_s, .6, P)
         o, st = self.join(neb, T, col)
         return st if mode == "stars" else o
@@ -1350,9 +1409,8 @@ class Engine:
         a, b, c, d = max(0, y0 - pad) // q * q, min(self.H, y1 + pad), max(0, x0 - pad) // q * q, min(self.W, x1 + pad)
         n, S = self.region(a, b, c, d)
         up = lambda m: enlarge(m, (b - a, d - c), q, a, c)
-        heart = up(self.heart)
-        full = n + S * heart[..., None]
-        S *= (1 - heart)[..., None]
+        back = up(self.back)
+        full, S = n + back, np.maximum(S - back, 0)
         land = self.seen(y0, y1, x0, x1)
         smooth = up(self.Qc)
         if self.fine:
@@ -1372,21 +1430,23 @@ class Engine:
     def close_up(self, P, x, y, w, h, mode="result"):
         """The real pixels around a point (x, y from 0 to 1)."""
         P = {**DEFAULTS, **P}
-        w, h = min(w, self.W), min(h, self.H)
-        x0, y0 = int(np.clip(x * self.W - w / 2, 0, self.W - w)), int(np.clip(y * self.H - h / 2, 0, self.H - h))
+        a, b, c, d = self.box
+        w, h = min(w, d - c), min(h, b - a)
+        x0, y0 = int(np.clip(c + x * (d - c) - w / 2, c, d - w)), int(np.clip(a + y * (b - a) - h / 2, a, b - h))
         o, neb, st = self.finish(P, y0, y0 + h, x0, x0 + w, self.maps(P))
         return {"starless": neb, "stars": st}.get(mode, o)
 
     def render(self, P, files=(), to_siril=False):
         """Computes the whole picture at full size. files = list of (kind, writer) with kind result, starless or stars."""
         P = {**DEFAULTS, **P}
-        H, W = self.H, self.W
+        top, end, x0, x1 = self.box if not to_siril else (0, self.H, 0, self.W)           # Siril trims by itself, to keep the position in the sky right
+        H, W = end - top, x1 - x0
         self.progress("Preparing the final image", .02)
         maps = self.maps(P)
         out = np.empty((3, H, W), np.float32) if to_siril else None
         todo = list(range(0, H, 256))
         for i in range(0, len(todo), 3):                 # three strips at a time, to keep memory low
-            for y0, r in zip(todo[i:i + 3], POOL.map(lambda y: self.finish(P, y, min(y + 256, H), 0, W, maps), todo[i:i + 3])):
+            for y0, r in zip(todo[i:i + 3], POOL.map(lambda y: self.finish(P, top + y, top + min(y + 256, H), x0, x1, maps), todo[i:i + 3])):
                 r = dict(zip(("result", "starless", "stars"), r))
                 as16 = {k: (np.clip(r[k], 0, 1) * 65535 + .5).astype(np.uint16) for k in {k for k, _ in files}}
                 for k, f in files:
@@ -1399,16 +1459,22 @@ class Engine:
             f.close()
         return out
 
+    @property
+    def size(self):
+        y0, y1, x0, x1 = self.box
+        return x1 - x0, y1 - y0
+
     def save(self, P, folder, name, layers=False, png=False, jpeg=False):
         os.makedirs(folder, exist_ok=True)
+        W, H = self.size
         at = lambda tail: free_name(os.path.join(folder, name + tail))
-        files = [("result", Tiff16(at("_stretched.tif"), self.W, self.H))]
+        files = [("result", Tiff16(at("_stretched.tif"), W, H))]
         if png:
-            files.append(("result", Png16(at("_stretched.png"), self.W, self.H)))
+            files.append(("result", Png16(at("_stretched.png"), W, H)))
         if jpeg:
-            files.append(("result", Jpeg(at("_stretched.jpg"), self.W, self.H)))
+            files.append(("result", Jpeg(at("_stretched.jpg"), W, H)))
         if layers:
-            files += [("starless", Tiff16(at("_starless.tif"), self.W, self.H)), ("stars", Tiff16(at("_stars.tif"), self.W, self.H))]
+            files += [("starless", Tiff16(at("_starless.tif"), W, H)), ("stars", Tiff16(at("_stars.tif"), W, H))]
         self.render(P, files)
         return [f.path for _, f in files]
 
@@ -1464,10 +1530,13 @@ class Siril:
             except Exception:
                 pass
 
-    def put(self, img):
+    def put(self, engine, P):
+        img = engine.render(P, (), True)
         with self.api.image_lock():
             self.api.undo_save_state("Auto Stretch " + VERSION)
             self.api.set_image_pixeldata(img)
+        if engine.size != (engine.W, engine.H):
+            self.api.cmd("crop", *map(str, (engine.box[2], engine.box[0], *engine.size)))
 
 
 def companion(path):
@@ -1490,11 +1559,11 @@ def run_headless(a, siril):
         raise ValueError("No image: give a file, or open one in Siril")
     if path and os.path.basename(path).lower().startswith("starless_"):
         raise ValueError("This is a starless image. Open the stack with its stars, and give this one with --starless")
-    e = Engine(src, a.target, a.focal, a.pixel, read_image(a.starless) if a.starless else None, a.starnet, a.colours, a.gradient, siril.log, siril.progress)
+    e = Engine(src, a.target, a.focal, a.pixel, read_image(a.starless) if a.starless else None, a.starnet, a.colours, a.gradient, siril.log, siril.progress, a.borders)
     e.analyse()
     to_siril = siril.loaded and not a.image
     if to_siril:
-        siril.put(e.render(P, (), True))
+        siril.put(e, P)
         siril.log("Result loaded in Siril (save it under a new name).", "ok")
     if a.output or not to_siril:
         name = os.path.splitext(os.path.basename(path or "stack"))[0]
@@ -1639,7 +1708,8 @@ def run_gui(siril, a, on_ready=None):
             X.addLayout(row)
             self.choice = {}
             for key, label, items in (("colours", "Colours", (("Balance on the stars", "auto"), ("Keep as they are", "keep"))),
-                                      ("gradient", "Sky gradient", (("Automatic", "auto"), ("Gentle: a slope", "gentle"), ("Strong: all sides", "strong"), ("Do not remove", "off")))):
+                                      ("gradient", "Sky gradient", (("Automatic", "auto"), ("Gentle: a slope", "gentle"), ("Strong: all sides", "strong"), ("Do not remove", "off"))),
+                                      ("borders", "Noisy borders", (("Trim", "trim"), ("Keep", "keep")))):
                 row, c = QtWidgets.QHBoxLayout(), QtWidgets.QComboBox()
                 for t, v in items:
                     c.addItem(t, v)
@@ -1725,7 +1795,7 @@ def run_gui(siril, a, on_ready=None):
                 self.files[k].setText(v or "")
             for k, v in (("focal", a.focal), ("pixel", a.pixel)):
                 self.numbers[k].setText(f"{v:g}" if v else "")
-            for k, v in (("colours", a.colours), ("gradient", a.gradient)):
+            for k, v in (("colours", a.colours), ("gradient", a.gradient), ("borders", a.borders)):
                 self.choice[k].setCurrentIndex(self.choice[k].findData(v))
             for k, v in json.loads(a.params).items():
                 if k in self.sl:
@@ -1806,7 +1876,7 @@ def run_gui(siril, a, on_ready=None):
             def work(note):
                 src = siril.source() if from_siril else read_image(f["stack"])
                 e = Engine(src, target, num["focal"], num["pixel"], read_image(f["starless"]) if f["starless"] else None, f["starnet"] or "auto", how["colours"], how["gradient"],
-                           siril.log, lambda m, p: (note(m + "…"), siril.progress(m, p)))
+                           siril.log, lambda m, p: (note(m + "…"), siril.progress(m, p)), how["borders"])
                 self.running = e
                 return e.analyse()
 
@@ -1853,10 +1923,10 @@ def run_gui(siril, a, on_ready=None):
             def work(note):
                 e.progress = lambda m, p: (note(f"{m}… {min(p, 1) * 100:.0f}%"), siril.progress(m, p))
                 if to_siril:
-                    siril.put(e.render(P, (), True))
+                    siril.put(e, P)
                     return []
                 return e.save(P, folder, name, **also)
-            self.start(work, lambda files: self.say("Applied in Siril. Save it under a new name; Undo brings the stack back." if to_siril
+            self.start(work, lambda files: self.say("Applied in Siril. Save it under a new name; Undo brings the stack back (twice if the borders were trimmed)." if to_siril
                                                     else "Saved in " + folder + ": " + ", ".join(os.path.basename(x) for x in files)))
 
         def closeEvent(self, ev):
@@ -1885,6 +1955,7 @@ def main():
     p.add_argument("--pixel", type=float, metavar="UM", help="pixel size in micrometres, if it is not in the file")
     p.add_argument("--colours", choices=("auto", "keep"), default="auto", help="balance the colours on the stars, or keep them")
     p.add_argument("--gradient", choices=("auto", "gentle", "strong", "off"), default="auto", help="how much sky gradient to remove")
+    p.add_argument("--borders", choices=("trim", "keep"), default="trim", help="trim the noisy borders, where fewer frames overlap, or keep the full size")
     p.add_argument("--output", help="folder for the files (default: next to the stack)")
     p.add_argument("--layers", action="store_true", help="also save starless and stars as separate TIFFs")
     p.add_argument("--png", action="store_true", help="also save a 16-bit PNG")

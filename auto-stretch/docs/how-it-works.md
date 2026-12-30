@@ -8,6 +8,8 @@ The brightest stars are joined in triangles, and their shapes are compared with 
 
 If the focal length is unknown, fields of view from 105 to 8 degrees are tried in turn.
 
+The frames of a stack never overlap exactly, so along the sides fewer of them add up and the noise grows. The noise is measured line by line from each side, and the lines above 1.3 times the usual noise are trimmed. If the odd area is deeper than 2.5% of the long side, it is something else, such as a masked landscape, and it stays. The layers get the same trim, so they still line up with the result. `--borders keep` leaves the full size.
+
 ## 2. White balance
 
 The colour of about 29,000 catalogue stars is known as a B-V index. For the stars that are recognised, isolated and far from saturation, the script measures the ratios red/green and blue/green, fits them against B-V, and reads the fit at B-V = 0.65, the colour of the Sun. A star like the Sun becomes white.
@@ -16,7 +18,13 @@ With 6 to 24 stars, the slope of the fit is fixed and only its level is measured
 
 ## 3. Is the flat missing
 
-For a recognised sky the brightness of each star is known, so the light that the lens loses towards the corners can be measured. If the corners receive less than 78% of the light, the flat is reported as missing. The shape of the loss is then taken from the sky, which is smooth, and its size from the stars, because the sky also contains a constant level. The result divides both sky and stars.
+For a recognised sky the brightness of each star is known, so the light that the lens loses towards the corners can be measured. If the corners receive less than 78% of the light, the flat is reported as missing and replaced by an estimate:
+
+- The **shape** of the loss comes from the sky, which is smooth and precise. It is a free curve from the centre to the corners, because lenses differ: some darken slowly, others stay even for a third of the way and then fall all at once.
+- Its **size** comes from all the stars together, because the sky also contains a constant level that the lens does not darken.
+- Nothing in the sky forms rings around the centre of the picture, so what is left of them is removed too.
+
+The estimate divides both nebulae and stars.
 
 ## 4. Sky gradient
 
@@ -26,7 +34,7 @@ In fields wider than 45 degrees the recognised sky also tells where the Milky Wa
 
 ## 5. Stars and nebulae apart
 
-StarNet receives the linear stack, with the sky of the three channels brought to the same level. The stars are the difference between the stack and its result. The pixels it leaves too bright or too dark around bright stars are repaired. Very bright cores that it takes for stars, such as the centre of M42, are given back to the nebula.
+StarNet receives the linear stack, with the sky of the three channels brought to the same level. The stars are the difference between the stack and its result. The light and dark pixels it leaves around the stars are repaired. The diffuse light of very bright cores that it takes for stars, such as the centre of M42, is given back to the nebula.
 
 The built-in way measures the halo of each bright star, ring by ring, and subtracts it. It then cuts out all the stars and fills the holes with the sky between them.
 
